@@ -18,9 +18,12 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import Row, func, select, update
 
 from packages.contracts.commands import (
+    BookingCancel,
     BookingConfirm,
     BookingCreate,
+    BookingReschedule,
     BookingResult,
+    BookingStatus,
     CountResult,
     SlotExpireHolds,
     SlotHold,
@@ -37,13 +40,15 @@ from packages.contracts.events import (
 )
 from packages.core.availability import is_bookable, load_availability
 from packages.core.bus import CommandBus, CommandContext, CommandError
-from packages.db.schema import appointment_type, booking, client, host, org
+from packages.db.schema import appointment_type, booking, client, host, org, outbox
 
 HOLD_MINUTES = 10
 AGENT_LEAD = timedelta(minutes=30)
 # Reminder defaults; a clinic overrides them in org.settings["reminders"].
 DAY_BEFORE_AT = time(8, 0)
 SAME_DAY_HOURS_BEFORE = 3
+
+_LIVE: tuple[BookingStatus, ...] = ("booked", "confirmed")
 
 
 def register(bus: CommandBus) -> None:
@@ -52,6 +57,8 @@ def register(bus: CommandBus) -> None:
     bus.register("slot.expire_holds", slot_expire_holds)
     bus.register("booking.create", booking_create)
     bus.register("booking.confirm", booking_confirm)
+    bus.register("booking.cancel", booking_cancel)
+    bus.register("booking.reschedule", booking_reschedule)
 
 
 # --- Holds ---------------------------------------------------------------------------------
@@ -173,6 +180,68 @@ def booking_confirm(ctx: CommandContext, inp: BookingConfirm) -> BookingResult:
         after={"status": "confirmed"},
     )
     return _result(confirmed)
+
+
+def booking_cancel(ctx: CommandContext, inp: BookingCancel) -> BookingResult:
+    current = _own_booking(ctx, inp.booking_id, expected_version=inp.expected_version)
+    if current.status not in _LIVE:
+        raise CommandError(ErrorCode.INVALID_STATE, f"Cannot cancel a {current.status} booking")
+    cancelled = _set(
+        ctx,
+        current,
+        status="cancelled",
+        cancelled_at=func.now(),
+        cancel_reason=inp.reason_code,
+        calendar_sync_status="pending",
+    )
+    event_id = ctx.emit(
+        EventType.BOOKING_CANCELLED,
+        "booking",
+        current.id,
+        before={"status": current.status},
+        after={"status": "cancelled", "reason": inp.reason_code},
+    )
+    _cancel_reminders(ctx, current.id)
+    _sync_calendar(ctx, cancelled, event_id)
+    return _result(cancelled)
+
+
+def booking_reschedule(ctx: CommandContext, inp: BookingReschedule) -> BookingResult:
+    current = _own_booking(ctx, inp.booking_id, expected_version=inp.expected_version)
+    if current.status not in _LIVE:
+        raise CommandError(ErrorCode.INVALID_STATE, f"Cannot move a {current.status} booking")
+    hold = _own_booking(ctx, inp.hold_id)
+    if hold.status != "held" or hold.client_id != current.client_id:
+        raise CommandError(ErrorCode.INVALID_STATE, "The hold is not for this patient")
+    if hold.hold_expires_at <= _now(ctx):
+        raise CommandError(ErrorCode.HOLD_EXPIRED, "The hold has expired")
+
+    # Free the hold first; the booking then takes its time without a constraint clash.
+    _set(ctx, hold, status="released")
+    # The patient chose the new time, so it counts as confirmed; staff moves ask again.
+    status: BookingStatus = "confirmed" if ctx.actor.type == "agent" else "booked"
+    moved = _set(
+        ctx,
+        current,
+        host_id=hold.host_id,
+        appointment_type_id=hold.appointment_type_id,
+        starts_at=hold.starts_at,
+        ends_at=hold.ends_at,
+        occupied_until=hold.occupied_until,
+        status=status,
+        calendar_sync_status="pending",
+    )
+    event_id = ctx.emit(
+        EventType.BOOKING_RESCHEDULED,
+        "booking",
+        current.id,
+        before={"status": current.status, "starts_at": current.starts_at},
+        after={"status": status, "starts_at": hold.starts_at, "hold_id": hold.id},
+    )
+    _cancel_reminders(ctx, current.id)
+    _sync_calendar(ctx, moved, event_id)
+    _schedule_reminders(ctx, moved, event_id)
+    return _result(moved)
 
 
 # --- Helpers -------------------------------------------------------------------------------
@@ -310,6 +379,19 @@ def _schedule_reminders(ctx: CommandContext, row: Row[Any], event_id: uuid.UUID)
             dedupe_key=f"reminder:{row.id}:{key}:{row.starts_at.isoformat()}",
             available_at=send_at,
         )
+
+
+def _cancel_reminders(ctx: CommandContext, booking_id: uuid.UUID) -> None:
+    ctx.conn.execute(
+        update(outbox)
+        .where(
+            outbox.c.org_id == ctx.org_id,
+            outbox.c.entity_id == booking_id,
+            outbox.c.destination == Destination.WHATSAPP_REMINDER,
+            outbox.c.status == "pending",
+        )
+        .values(status="cancelled", updated_at=func.now())
+    )
 
 
 def _parse_time(value: object, default: time) -> time:
