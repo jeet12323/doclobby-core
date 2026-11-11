@@ -205,6 +205,7 @@ mcp_connection = Table(
     _ts("rotated_at"),
     _ts("last_used_at"),
     _ts("created_at", nullable=False),
+    _ts("revoked_at"),  # 0003: one active key per org
 )
 
 agent_instance = Table(

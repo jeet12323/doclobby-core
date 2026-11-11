@@ -35,6 +35,8 @@ class EventType:
     APPOINTMENT_TYPE_UPSERTED = "appointment_type.upserted"
     AVAILABILITY_SAVED = "availability.saved"
     WHATSAPP_CONNECTED = "whatsapp.connected"
+    API_KEY_CREATED = "api_key.created"
+    API_KEY_REVOKED = "api_key.revoked"
     TEMPLATE_STATUS_CHANGED = "template.status_changed"
     CALENDAR_CONNECTED = "calendar.connected"
     CALENDAR_BUSY_SYNCED = "calendar.busy_synced"
