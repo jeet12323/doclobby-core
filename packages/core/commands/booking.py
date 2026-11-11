@@ -2,7 +2,8 @@
 
 Every command runs inside the command bus's one transaction. Slots are claimed in Postgres
 first, and the exclusion constraint settles races (rule 4); a lost race is SLOT_TAKEN. The
-claim covers the appointment type's buffer through `occupied_until` (migration 0002).
+claim covers the appointment type's buffer through `occupied_until` (migration 0002). Google
+and reminders are side effects: they go to the outbox and run after commit (rule 1).
 
 Holds live in the booking table with status `held` until `hold_expires_at`. Stale holds for
 the same host and time are expired in the same transaction before a new claim, and the worker
@@ -10,13 +11,15 @@ also runs `slot.expire_holds`.
 """
 
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import Row, func, select, update
 
 from packages.contracts.commands import (
+    BookingConfirm,
+    BookingCreate,
     BookingResult,
     CountResult,
     SlotExpireHolds,
@@ -25,19 +28,30 @@ from packages.contracts.commands import (
     SlotRelease,
 )
 from packages.contracts.errors import ErrorCode
-from packages.contracts.events import EventType
+from packages.contracts.events import (
+    CalendarEventPayload,
+    Destination,
+    EventType,
+    ReminderKey,
+    ReminderPayload,
+)
 from packages.core.availability import is_bookable, load_availability
 from packages.core.bus import CommandBus, CommandContext, CommandError
 from packages.db.schema import appointment_type, booking, client, host, org
 
 HOLD_MINUTES = 10
 AGENT_LEAD = timedelta(minutes=30)
+# Reminder defaults; a clinic overrides them in org.settings["reminders"].
+DAY_BEFORE_AT = time(8, 0)
+SAME_DAY_HOURS_BEFORE = 3
 
 
 def register(bus: CommandBus) -> None:
     bus.register("slot.hold", slot_hold)
     bus.register("slot.release", slot_release)
     bus.register("slot.expire_holds", slot_expire_holds)
+    bus.register("booking.create", booking_create)
+    bus.register("booking.confirm", booking_confirm)
 
 
 # --- Holds ---------------------------------------------------------------------------------
@@ -120,6 +134,45 @@ def slot_expire_holds(ctx: CommandContext, inp: SlotExpireHolds) -> CountResult:
     for row in expired:
         ctx.emit(EventType.SLOT_EXPIRED, "booking", row.id, before={"status": "held"})
     return CountResult(count=len(expired))
+
+
+# --- Bookings ------------------------------------------------------------------------------
+
+
+def booking_create(ctx: CommandContext, inp: BookingCreate) -> BookingResult:
+    hold = _own_booking(ctx, inp.hold_id)
+    if hold.status != "held":
+        raise CommandError(ErrorCode.INVALID_STATE, f"Not a hold: {hold.status}")
+    if hold.hold_expires_at <= _now(ctx):
+        raise CommandError(ErrorCode.HOLD_EXPIRED, "The hold has expired")
+    created = _set(ctx, hold, status="booked", hold_expires_at=None, calendar_sync_status="pending")
+    event_id = ctx.emit(
+        EventType.BOOKING_CREATED,
+        "booking",
+        hold.id,
+        before={"status": "held"},
+        after={"status": "booked", "starts_at": hold.starts_at},
+    )
+    _sync_calendar(ctx, created, event_id)
+    _schedule_reminders(ctx, created, event_id)
+    return _result(created)
+
+
+def booking_confirm(ctx: CommandContext, inp: BookingConfirm) -> BookingResult:
+    current = _own_booking(ctx, inp.booking_id, expected_version=inp.expected_version)
+    if current.status == "confirmed":
+        return _result(current)  # a second tap on Confirm changes nothing
+    if current.status != "booked":
+        raise CommandError(ErrorCode.INVALID_STATE, f"Cannot confirm a {current.status} booking")
+    confirmed = _set(ctx, current, status="confirmed")
+    ctx.emit(
+        EventType.BOOKING_CONFIRMED,
+        "booking",
+        current.id,
+        before={"status": "booked"},
+        after={"status": "confirmed"},
+    )
+    return _result(confirmed)
 
 
 # --- Helpers -------------------------------------------------------------------------------
@@ -215,6 +268,55 @@ def _set(ctx: CommandContext, row: Row[Any], **values: Any) -> Row[Any]:
         .returning(booking)
     ).one()
     return changed
+
+
+def _sync_calendar(ctx: CommandContext, row: Row[Any], event_id: uuid.UUID) -> None:
+    """One outbox row per change; the handler reconciles the booking's current state."""
+    ctx.enqueue(
+        Destination.GCAL_SYNC_BOOKING,
+        CalendarEventPayload(booking_id=row.id),
+        event_id=event_id,
+        entity_id=row.id,
+    )
+
+
+def _schedule_reminders(ctx: CommandContext, row: Row[Any], event_id: uuid.UUID) -> None:
+    """Day-before and same-day reminders. A time already past is skipped, never sent late."""
+    clinic = _org(ctx)
+    tz = ZoneInfo(clinic.timezone)
+    reminders = (clinic.settings or {}).get("reminders", {})
+    day_before_at = _parse_time(reminders.get("day_before_at"), DAY_BEFORE_AT)
+    hours_before = reminders.get("same_day_hours_before", SAME_DAY_HOURS_BEFORE)
+    if not isinstance(hours_before, int) or hours_before <= 0:
+        hours_before = SAME_DAY_HOURS_BEFORE
+
+    local_day = row.starts_at.astimezone(tz).date()
+    send_times: dict[ReminderKey, datetime] = {
+        "appointment_confirmation": datetime.combine(
+            local_day - timedelta(days=1), day_before_at, tz
+        ),
+        "appointment_same_day": row.starts_at - timedelta(hours=hours_before),
+    }
+    now = _now(ctx)
+    for key, send_at in send_times.items():
+        if send_at <= now:
+            continue
+        ctx.enqueue(
+            Destination.WHATSAPP_REMINDER,
+            ReminderPayload(booking_id=row.id, template_key=key),
+            event_id=event_id,
+            entity_id=row.id,
+            # One reminder per booking, template, and appointment time.
+            dedupe_key=f"reminder:{row.id}:{key}:{row.starts_at.isoformat()}",
+            available_at=send_at,
+        )
+
+
+def _parse_time(value: object, default: time) -> time:
+    try:
+        return time.fromisoformat(str(value)) if value else default
+    except ValueError:
+        return default
 
 
 def _result(row: Row[Any]) -> BookingResult:
