@@ -47,6 +47,9 @@ class Destination:
     GCAL_SYNC_BOOKING = "gcal.sync_booking"
     WHATSAPP_SEND = "whatsapp.send"
     WHATSAPP_REMINDER = "whatsapp.reminder"
+    # Runs one agent turn for a conversation (decision 0002). The worker runs at most one
+    # per conversation at a time; `entity_id` is the conversation.
+    AGENT_TURN = "agent.turn"
 
 
 ReminderKey = Literal["appointment_confirmation", "appointment_same_day"]
@@ -64,6 +67,16 @@ class WhatsAppSendPayload(_Payload):
     agent_instance_id: UUID
     contact_id: UUID
     message: OutboundMessage
+
+
+class AgentTurnPayload(_Payload):
+    """Queued by `message.receive` in the same transaction. The worker signs the runtime
+    context from these IDs, so only a webhook-verified message can start a turn."""
+
+    agent_instance_id: UUID
+    contact_id: UUID
+    conversation_id: UUID
+    provider_message_id: str
 
 
 class ReminderPayload(_Payload):
