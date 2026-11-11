@@ -3,7 +3,7 @@
 Every command runs inside the command bus's one transaction. Slots are claimed in Postgres
 first, and the exclusion constraint settles races (rule 4); a lost race is SLOT_TAKEN. The
 claim covers the appointment type's buffer through `occupied_until` (migration 0002). Google
-and reminders are side effects: they go to the outbox and run after commit (rule 1).
+and reminders are side effects (booking_effects.py): outbox rows that run after commit.
 
 Holds live in the booking table with status `held` until `hold_expires_at`. Stale holds for
 the same host and time are expired in the same transaction before a new claim, and the worker
@@ -11,7 +11,7 @@ also runs `slot.expire_holds`.
 """
 
 import uuid
-from datetime import datetime, time, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -31,22 +31,14 @@ from packages.contracts.commands import (
     SlotRelease,
 )
 from packages.contracts.errors import ErrorCode
-from packages.contracts.events import (
-    CalendarEventPayload,
-    Destination,
-    EventType,
-    ReminderKey,
-    ReminderPayload,
-)
+from packages.contracts.events import EventType
 from packages.core.availability import is_bookable, load_availability
 from packages.core.bus import CommandBus, CommandContext, CommandError
-from packages.db.schema import appointment_type, booking, client, host, org, outbox
+from packages.core.commands import booking_effects as effects
+from packages.db.schema import appointment_type, booking, client, host, org
 
 HOLD_MINUTES = 10
 AGENT_LEAD = timedelta(minutes=30)
-# Reminder defaults; a clinic overrides them in org.settings["reminders"].
-DAY_BEFORE_AT = time(8, 0)
-SAME_DAY_HOURS_BEFORE = 3
 
 _LIVE: tuple[BookingStatus, ...] = ("booked", "confirmed")
 
@@ -160,8 +152,8 @@ def booking_create(ctx: CommandContext, inp: BookingCreate) -> BookingResult:
         before={"status": "held"},
         after={"status": "booked", "starts_at": hold.starts_at},
     )
-    _sync_calendar(ctx, created, event_id)
-    _schedule_reminders(ctx, created, event_id)
+    effects.sync_calendar(ctx, created, event_id)
+    effects.schedule_reminders(ctx, created, event_id, _org(ctx), _now(ctx))
     return _result(created)
 
 
@@ -201,8 +193,8 @@ def booking_cancel(ctx: CommandContext, inp: BookingCancel) -> BookingResult:
         before={"status": current.status},
         after={"status": "cancelled", "reason": inp.reason_code},
     )
-    _cancel_reminders(ctx, current.id)
-    _sync_calendar(ctx, cancelled, event_id)
+    effects.cancel_reminders(ctx, current.id)
+    effects.sync_calendar(ctx, cancelled, event_id)
     return _result(cancelled)
 
 
@@ -238,9 +230,9 @@ def booking_reschedule(ctx: CommandContext, inp: BookingReschedule) -> BookingRe
         before={"status": current.status, "starts_at": current.starts_at},
         after={"status": status, "starts_at": hold.starts_at, "hold_id": hold.id},
     )
-    _cancel_reminders(ctx, current.id)
-    _sync_calendar(ctx, moved, event_id)
-    _schedule_reminders(ctx, moved, event_id)
+    effects.cancel_reminders(ctx, current.id)
+    effects.sync_calendar(ctx, moved, event_id)
+    effects.schedule_reminders(ctx, moved, event_id, _org(ctx), _now(ctx))
     return _result(moved)
 
 
@@ -337,68 +329,6 @@ def _set(ctx: CommandContext, row: Row[Any], **values: Any) -> Row[Any]:
         .returning(booking)
     ).one()
     return changed
-
-
-def _sync_calendar(ctx: CommandContext, row: Row[Any], event_id: uuid.UUID) -> None:
-    """One outbox row per change; the handler reconciles the booking's current state."""
-    ctx.enqueue(
-        Destination.GCAL_SYNC_BOOKING,
-        CalendarEventPayload(booking_id=row.id),
-        event_id=event_id,
-        entity_id=row.id,
-    )
-
-
-def _schedule_reminders(ctx: CommandContext, row: Row[Any], event_id: uuid.UUID) -> None:
-    """Day-before and same-day reminders. A time already past is skipped, never sent late."""
-    clinic = _org(ctx)
-    tz = ZoneInfo(clinic.timezone)
-    reminders = (clinic.settings or {}).get("reminders", {})
-    day_before_at = _parse_time(reminders.get("day_before_at"), DAY_BEFORE_AT)
-    hours_before = reminders.get("same_day_hours_before", SAME_DAY_HOURS_BEFORE)
-    if not isinstance(hours_before, int) or hours_before <= 0:
-        hours_before = SAME_DAY_HOURS_BEFORE
-
-    local_day = row.starts_at.astimezone(tz).date()
-    send_times: dict[ReminderKey, datetime] = {
-        "appointment_confirmation": datetime.combine(
-            local_day - timedelta(days=1), day_before_at, tz
-        ),
-        "appointment_same_day": row.starts_at - timedelta(hours=hours_before),
-    }
-    now = _now(ctx)
-    for key, send_at in send_times.items():
-        if send_at <= now:
-            continue
-        ctx.enqueue(
-            Destination.WHATSAPP_REMINDER,
-            ReminderPayload(booking_id=row.id, template_key=key),
-            event_id=event_id,
-            entity_id=row.id,
-            # One reminder per booking, template, and appointment time.
-            dedupe_key=f"reminder:{row.id}:{key}:{row.starts_at.isoformat()}",
-            available_at=send_at,
-        )
-
-
-def _cancel_reminders(ctx: CommandContext, booking_id: uuid.UUID) -> None:
-    ctx.conn.execute(
-        update(outbox)
-        .where(
-            outbox.c.org_id == ctx.org_id,
-            outbox.c.entity_id == booking_id,
-            outbox.c.destination == Destination.WHATSAPP_REMINDER,
-            outbox.c.status == "pending",
-        )
-        .values(status="cancelled", updated_at=func.now())
-    )
-
-
-def _parse_time(value: object, default: time) -> time:
-    try:
-        return time.fromisoformat(str(value)) if value else default
-    except ValueError:
-        return default
 
 
 def _result(row: Row[Any]) -> BookingResult:
