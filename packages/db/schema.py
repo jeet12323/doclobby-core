@@ -153,6 +153,7 @@ booking = Table(
     _uuid("appointment_type_id", ForeignKey("appointment_type.id"), nullable=False),
     _ts("starts_at", nullable=False),
     _ts("ends_at", nullable=False),
+    _ts("occupied_until"),  # ends_at + buffer; the double-booking constraint uses it (0002)
     Column("status", Text, nullable=False),
     Column("source", Text, nullable=False),
     _ts("hold_expires_at"),
