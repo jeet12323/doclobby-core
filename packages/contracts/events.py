@@ -1,0 +1,71 @@
+"""Event types and outbox destinations.
+
+Events are append-only and carry IDs and changed fields only: never message text,
+names, phone numbers, or clinical notes.
+"""
+
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict
+
+from packages.contracts.messages import OutboundMessage
+
+
+class EventType:
+    SLOT_HELD = "slot.held"
+    SLOT_RELEASED = "slot.released"
+    SLOT_EXPIRED = "slot.expired"
+    BOOKING_CREATED = "booking.created"
+    BOOKING_CONFIRMED = "booking.confirmed"
+    BOOKING_CANCELLED = "booking.cancelled"
+    BOOKING_RESCHEDULED = "booking.rescheduled"
+    CLIENT_REGISTERED = "client.registered"
+    MESSAGE_RECEIVED = "message.received"
+    CONVERSATION_ADVANCED = "conversation.advanced"
+    CONTACT_OPTED_OUT = "contact.opted_out"
+    CONTACT_OPTED_IN = "contact.opted_in"
+    HANDOFF_CREATED = "handoff.created"
+    ITEM_CREATED = "item.created"
+    ITEM_RESOLVED = "item.resolved"
+    ORG_CREATED = "org.created"
+    ORG_PROFILE_UPDATED = "org.profile_updated"
+    USER_CREATED = "user.created"
+    HOST_UPSERTED = "host.upserted"
+    APPOINTMENT_TYPE_UPSERTED = "appointment_type.upserted"
+    AVAILABILITY_SAVED = "availability.saved"
+    WHATSAPP_CONNECTED = "whatsapp.connected"
+    TEMPLATE_STATUS_CHANGED = "template.status_changed"
+    CALENDAR_CONNECTED = "calendar.connected"
+    CALENDAR_BUSY_SYNCED = "calendar.busy_synced"
+    CALENDAR_BOOKING_SYNCED = "calendar.booking_synced"
+
+
+class Destination:
+    # Reconciles the booking's current state into Google (create, update, or delete), so
+    # retries and out-of-order delivery converge on the same result.
+    GCAL_SYNC_BOOKING = "gcal.sync_booking"
+    WHATSAPP_SEND = "whatsapp.send"
+    WHATSAPP_REMINDER = "whatsapp.reminder"
+
+
+ReminderKey = Literal["appointment_confirmation", "appointment_same_day"]
+
+
+class _Payload(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class CalendarEventPayload(_Payload):
+    booking_id: UUID
+
+
+class WhatsAppSendPayload(_Payload):
+    agent_instance_id: UUID
+    contact_id: UUID
+    message: OutboundMessage
+
+
+class ReminderPayload(_Payload):
+    booking_id: UUID
+    template_key: ReminderKey
