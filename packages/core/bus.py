@@ -44,6 +44,9 @@ class Actor:
     channel: Channel
     org_id: uuid.UUID | None
     id: uuid.UUID | None = None
+    # Agents act for one contact, taken from the verified runtime context (rule 14). Commands
+    # refuse an agent's access to any client or booking outside this contact.
+    contact_id: uuid.UUID | None = None
 
 
 class CommandError(Exception):
