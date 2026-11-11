@@ -16,7 +16,14 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import Row, func, select, update
 
-from packages.contracts.commands import SlotHold, SlotHoldResult
+from packages.contracts.commands import (
+    BookingResult,
+    CountResult,
+    SlotExpireHolds,
+    SlotHold,
+    SlotHoldResult,
+    SlotRelease,
+)
 from packages.contracts.errors import ErrorCode
 from packages.contracts.events import EventType
 from packages.core.availability import is_bookable, load_availability
@@ -29,6 +36,8 @@ AGENT_LEAD = timedelta(minutes=30)
 
 def register(bus: CommandBus) -> None:
     bus.register("slot.hold", slot_hold)
+    bus.register("slot.release", slot_release)
+    bus.register("slot.expire_holds", slot_expire_holds)
 
 
 # --- Holds ---------------------------------------------------------------------------------
@@ -88,6 +97,31 @@ def slot_hold(ctx: CommandContext, inp: SlotHold) -> SlotHoldResult:
     )
 
 
+def slot_release(ctx: CommandContext, inp: SlotRelease) -> BookingResult:
+    hold = _own_booking(ctx, inp.hold_id)
+    if hold.status != "held":
+        raise CommandError(ErrorCode.INVALID_STATE, f"Not a hold: {hold.status}")
+    changed = _set(ctx, hold, status="released")
+    ctx.emit(EventType.SLOT_RELEASED, "booking", hold.id, before={"status": "held"})
+    return _result(changed)
+
+
+def slot_expire_holds(ctx: CommandContext, inp: SlotExpireHolds) -> CountResult:
+    expired = ctx.conn.execute(
+        update(booking)
+        .where(
+            booking.c.org_id == ctx.org_id,
+            booking.c.status == "held",
+            booking.c.hold_expires_at <= _now(ctx),
+        )
+        .values(status="expired", version=booking.c.version + 1, updated_at=func.now())
+        .returning(booking.c.id)
+    ).all()
+    for row in expired:
+        ctx.emit(EventType.SLOT_EXPIRED, "booking", row.id, before={"status": "held"})
+    return CountResult(count=len(expired))
+
+
 # --- Helpers -------------------------------------------------------------------------------
 
 
@@ -121,6 +155,28 @@ def _own_client(ctx: CommandContext, client_id: uuid.UUID) -> None:
         raise CommandError(ErrorCode.NOT_FOUND, "No such patient")
 
 
+def _own_booking(
+    ctx: CommandContext, booking_id: uuid.UUID, *, expected_version: int | None = None
+) -> Row[Any]:
+    """Lock a booking in this org; an agent sees only its contact's bookings."""
+    query = (
+        select(booking)
+        .where(booking.c.org_id == ctx.org_id, booking.c.id == booking_id)
+        .with_for_update()
+    )
+    if ctx.actor.type == "agent":
+        mine = select(client.c.id).where(client.c.contact_id == _agent_contact(ctx))
+        query = query.where(booking.c.client_id.in_(mine))
+    row = ctx.conn.execute(query).first()
+    if row is None:
+        raise CommandError(ErrorCode.NOT_FOUND, "No such booking")
+    if expected_version is not None and expected_version != row.version:
+        raise CommandError(
+            ErrorCode.VERSION_CONFLICT, "The booking changed", {"current_version": row.version}
+        )
+    return row
+
+
 def _agent_contact(ctx: CommandContext) -> uuid.UUID:
     if ctx.actor.contact_id is None:
         raise CommandError(ErrorCode.FORBIDDEN, "Agent has no verified contact")
@@ -149,3 +205,23 @@ def _expire_overlapping_holds(
     ).all()
     for row in stale:
         ctx.emit(EventType.SLOT_EXPIRED, "booking", row.id, before={"status": "held"})
+
+
+def _set(ctx: CommandContext, row: Row[Any], **values: Any) -> Row[Any]:
+    changed: Row[Any] = ctx.conn.execute(
+        update(booking)
+        .where(booking.c.id == row.id)
+        .values(**values, version=booking.c.version + 1, updated_at=func.now())
+        .returning(booking)
+    ).one()
+    return changed
+
+
+def _result(row: Row[Any]) -> BookingResult:
+    return BookingResult(
+        booking_id=row.id,
+        status=row.status,
+        starts_at=row.starts_at,
+        ends_at=row.ends_at,
+        version=row.version,
+    )
