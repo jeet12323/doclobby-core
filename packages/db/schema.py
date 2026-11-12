@@ -153,6 +153,7 @@ booking = Table(
     _uuid("appointment_type_id", ForeignKey("appointment_type.id"), nullable=False),
     _ts("starts_at", nullable=False),
     _ts("ends_at", nullable=False),
+    _ts("occupied_until"),  # ends_at + buffer; the double-booking constraint uses it (0002)
     Column("status", Text, nullable=False),
     Column("source", Text, nullable=False),
     _ts("hold_expires_at"),
@@ -204,6 +205,7 @@ mcp_connection = Table(
     _ts("rotated_at"),
     _ts("last_used_at"),
     _ts("created_at", nullable=False),
+    _ts("revoked_at"),  # 0003: one active key per org
 )
 
 agent_instance = Table(
@@ -214,10 +216,19 @@ agent_instance = Table(
     _uuid("mcp_connection_id", ForeignKey("mcp_connection.id")),
     Column("encrypted_mcp_link", Text),
     Column("channel", Text, nullable=False),
-    Column("whatsapp_phone_number_id", Text, unique=True),
     Column("prompt_version", Text),
     Column("locale", Text, nullable=False),
     Column("status", Text, nullable=False),
+    _ts("created_at", nullable=False),
+)
+
+# 0005: which clinic owns a WhatsApp number. No RLS (rule 8 exception, decision 0005).
+whatsapp_number = Table(
+    "whatsapp_number",
+    metadata,
+    Column("phone_number_id", Text, primary_key=True),
+    _org(),
+    _uuid("entry_agent_instance_id", ForeignKey("agent_instance.id"), nullable=False),
     _ts("created_at", nullable=False),
 )
 
@@ -229,6 +240,7 @@ conversation = Table(
     _uuid("contact_id", ForeignKey("contact.id"), nullable=False),
     Column("channel", Text, nullable=False),
     _uuid("agent_instance_id", ForeignKey("agent_instance.id")),
+    Column("phone_number_id", Text, ForeignKey("whatsapp_number.phone_number_id")),  # 0005
     Column("state", Text, nullable=False),
     Column("state_data", JSONB, nullable=False),
     _uuid("handoff_user_id"),
@@ -365,6 +377,8 @@ patient_profile = Table(
     _ts("created_at", nullable=False),
 )
 
+# Tables with org_id and row-level security. whatsapp_number has org_id but no RLS: the
+# webhook reads it before any org is set (decision 0005, the one exception to rule 8).
 TENANT_TABLES: tuple[str, ...] = tuple(
-    t.name for t in metadata.sorted_tables if t.name != "org"
+    t.name for t in metadata.sorted_tables if t.name not in {"org", "whatsapp_number"}
 )

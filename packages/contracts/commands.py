@@ -137,7 +137,8 @@ class ContactResult(Model):
 
 
 class MessageReceive(Model):
-    agent_instance_id: UUID
+    agent_instance_id: UUID  # the number's entry agent, from WhatsAppRoute (decision 0005)
+    phone_number_id: str = Field(min_length=1, max_length=40)  # the clinic number it came to
     phone_e164: str = Field(pattern=r"^\+[1-9]\d{6,14}$")
     provider_message_id: str
     kind: InboundKind
@@ -281,21 +282,26 @@ def _patient_scope() -> list[McpScope]:
     return ["patient"]
 
 
-class McpLinkCreate(Model):
+# An org's API key, for third-party platforms calling the MCP server (rule 14). Our own agent
+# needs none: it sends a signed runtime context. One active key per org.
+
+
+class ApiKeyCreate(Model):
     scopes: list[McpScope] = Field(default_factory=_patient_scope, min_length=1)
 
 
-class McpLinkCreateResult(Model):
-    connection_id: UUID
-    token: str  # shown once; mcp_connection stores only its hash
+class ApiKeyCreateResult(Model):
+    key_id: UUID
+    key: str  # shown once; only its SHA-256 hash is stored
+    replaced_key_id: UUID | None  # the org's previous active key, revoked by this command
 
 
-class McpLinkRevoke(Model):
-    connection_id: UUID
+class ApiKeyRevoke(Model):
+    key_id: UUID
 
 
-class McpLinkResult(Model):
-    connection_id: UUID
+class ApiKeyResult(Model):
+    key_id: UUID
     status: Literal["active", "revoked"]
 
 
@@ -431,14 +437,14 @@ COMMANDS: dict[str, CommandContract] = {
     "user.create": _c(
         UserCreate, UserCreateResult, {"owner", "system"}, "Add a staff user", returns_secret=True
     ),
-    "mcp_link.create": _c(
-        McpLinkCreate,
-        McpLinkCreateResult,
+    "api_key.create": _c(
+        ApiKeyCreate,
+        ApiKeyCreateResult,
         {"owner", "system"},
-        "Create the org's MCP link",
+        "Create the org's API key for third-party platforms, replacing any active one",
         returns_secret=True,
     ),
-    "mcp_link.revoke": _c(McpLinkRevoke, McpLinkResult, {"owner", "system"}, "Revoke a link"),
+    "api_key.revoke": _c(ApiKeyRevoke, ApiKeyResult, {"owner", "system"}, "Revoke an API key"),
     "host.upsert": _c(HostUpsert, HostResult, {"owner", "system"}, "Add or edit a doctor"),
     "appointment_type.upsert": _c(
         AppointmentTypeUpsert, AppointmentTypeResult, STAFF | {"system"}, "Add or edit a type"
