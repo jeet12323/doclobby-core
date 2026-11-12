@@ -67,6 +67,7 @@ class CalendarEventPayload(_Payload):
 
 class WhatsAppSendPayload(_Payload):
     agent_instance_id: UUID
+    phone_number_id: str  # send from the clinic number the conversation is on (decision 0005)
     contact_id: UUID
     message: OutboundMessage
 

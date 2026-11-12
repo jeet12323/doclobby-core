@@ -137,7 +137,8 @@ class ContactResult(Model):
 
 
 class MessageReceive(Model):
-    agent_instance_id: UUID
+    agent_instance_id: UUID  # the number's entry agent, from WhatsAppRoute (decision 0005)
+    phone_number_id: str = Field(min_length=1, max_length=40)  # the clinic number it came to
     phone_e164: str = Field(pattern=r"^\+[1-9]\d{6,14}$")
     provider_message_id: str
     kind: InboundKind
