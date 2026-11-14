@@ -58,6 +58,8 @@ from packages.contracts.commands import (
     MessageReceive,
     MessageReceiveResult,
     Model,
+    ReminderResult,
+    ReminderSend,
     SlotExpireHolds,
     SlotHold,
     SlotHoldResult,
@@ -160,6 +162,7 @@ COMMANDS: dict[str, CommandContract] = {
         "Set flow state and queue replies",
     ),
     "handoff.create": _c(HandoffCreate, ItemResult, {"agent", "system"}, "Hand off to the desk"),
+    "reminder.send": _c(ReminderSend, ReminderResult, {"system"}, "Send a due visit reminder"),
     # Desk chat (J6): staff only, never an assistant tool
     "message.send": _c(MessageSend, MessageResult, STAFF, "Desk writes to the patient"),
     "message.send_template": _c(

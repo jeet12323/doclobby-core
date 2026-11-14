@@ -59,7 +59,7 @@ def schedule_reminders(
             continue
         ctx.enqueue(
             Destination.WHATSAPP_REMINDER,
-            ReminderPayload(booking_id=row.id, template_key=key),
+            ReminderPayload(booking_id=row.id, template_key=key, starts_at=row.starts_at),
             event_id=event_id,
             entity_id=row.id,
             # One reminder per booking, template, and appointment time.
