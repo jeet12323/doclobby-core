@@ -60,6 +60,8 @@ user_account = Table(
     Column("active", Boolean, nullable=False),
     _ts("setup_completed_at"),  # 0006: when this person pressed Finish
     _ts("created_at", nullable=False),
+    # 0008: MedCareCrew staff, who set clinics up. The database defaults it to false.
+    Column("platform_admin", Boolean, nullable=False, server_default="false"),
 )
 
 host = Table(
