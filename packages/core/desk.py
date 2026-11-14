@@ -73,6 +73,7 @@ def me(conn: Connection, org_id: uuid.UUID, user_id: uuid.UUID) -> Me:
             user_account.c.role,
             user_account.c.email,
             user_account.c.platform_admin,
+            user_account.c.setup_completed_at,
             org.c.name.label("org_name"),
             org.c.timezone,
             host.c.id.label("host_id"),
@@ -91,18 +92,20 @@ def me(conn: Connection, org_id: uuid.UUID, user_id: uuid.UUID) -> Me:
         email=row.email,
         host_id=row.host_id,
         platform_admin=row.platform_admin,
-        setup=_setup_state(conn, org_id, row.host_id),
+        setup=_setup_state(conn, org_id, row.host_id, finished=row.setup_completed_at is not None),
     )
 
 
-def _setup_state(conn: Connection, org_id: uuid.UUID, host_id: uuid.UUID | None) -> SetupState:
+def _setup_state(
+    conn: Connection, org_id: uuid.UUID, host_id: uuid.UUID | None, *, finished: bool = False
+) -> SetupState:
     """What this person still has to do. Doctors have hours and a calendar; the desk does not.
 
-    `doctor_done` and `desk_welcomed` wait for J2 and J3, which give a person somewhere to
-    record that they pressed Finish. Until then they follow the work itself.
+    `finished` is `setup.complete` (Finish was pressed). A doctor also counts as done once the
+    work is, so a clinic set up before Finish existed is not sent back through setup.
     """
     if host_id is None:
-        return SetupState(types_chosen=_has_types(conn, org_id))
+        return SetupState(types_chosen=_has_types(conn, org_id), desk_welcomed=finished)
     connected = conn.execute(
         select(calendar_connection.c.id).where(
             calendar_connection.c.org_id == org_id,
@@ -116,8 +119,9 @@ def _setup_state(conn: Connection, org_id: uuid.UUID, host_id: uuid.UUID | None)
         types_chosen=_has_types(conn, org_id),
         hours_set=bool(hours),
     )
+    work_done = state.calendar_connected and state.types_chosen and state.hours_set
     return state.model_copy(
-        update={"doctor_done": state.calendar_connected and state.types_chosen and state.hours_set}
+        update={"doctor_done": finished or work_done, "desk_welcomed": finished}
     )
 
 

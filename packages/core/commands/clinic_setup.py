@@ -47,6 +47,8 @@ from packages.contracts.setup import (
     OrgResult,
     OrgUpdateProfile,
     ServiceInput,
+    SetupComplete,
+    SetupCompleteResult,
     UserCreate,
     UserCreateResult,
 )
@@ -74,6 +76,7 @@ def register(bus: CommandBus) -> None:
     bus.register("appointment_type.upsert", appointment_type_upsert)
     bus.register("availability.save", availability_save)
     bus.register("host.offer_types", host_offer_types)
+    bus.register("setup.complete", setup_complete)
 
 
 def clinic_onboard(ctx: CommandContext, inp: ClinicOnboard) -> ClinicOnboardResult:
@@ -458,6 +461,39 @@ def host_offer_types(ctx: CommandContext, inp: HostOfferTypes) -> HostOfferTypes
         after={"appointment_type_ids": [str(t) for t in type_ids]},
     )
     return HostOfferTypesResult(host_id=inp.host_id, appointment_type_ids=type_ids)
+
+
+def setup_complete(ctx: CommandContext, inp: SetupComplete) -> SetupCompleteResult:
+    """The caller pressed Finish (screens 18 and 19). The first time counts; later ones keep it.
+
+    Only a doctor finishes the doctor's setup. The person's row is locked, so two presses
+    record one time and one event.
+    """
+    if ctx.actor.id is None:
+        raise CommandError(ErrorCode.FORBIDDEN, "Sign in to finish setup")
+    person = ctx.conn.execute(
+        select(user_account.c.setup_completed_at)
+        .where(user_account.c.org_id == ctx.org_id, user_account.c.id == ctx.actor.id)
+        .with_for_update()
+    ).first()
+    if person is None:
+        raise CommandError(ErrorCode.NOT_FOUND, "No such person")
+    if inp.step == "doctor":
+        doctor = ctx.conn.execute(
+            select(host.c.id).where(
+                host.c.org_id == ctx.org_id, host.c.user_id == ctx.actor.id, host.c.active
+            )
+        ).first()
+        if doctor is None:
+            raise CommandError(ErrorCode.INVALID_STATE, "Only a doctor finishes doctor setup")
+    if person.setup_completed_at is None:
+        ctx.conn.execute(
+            update(user_account)
+            .where(user_account.c.org_id == ctx.org_id, user_account.c.id == ctx.actor.id)
+            .values(setup_completed_at=func.now())
+        )
+        ctx.emit(EventType.SETUP_COMPLETED, "user", ctx.actor.id, after={"step": inp.step})
+    return SetupCompleteResult(user_id=ctx.actor.id, done=True)
 
 
 def _own_row(
