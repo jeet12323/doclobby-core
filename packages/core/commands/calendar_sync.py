@@ -23,6 +23,8 @@ from sqlalchemy.dialects.postgresql import insert
 from packages.contracts.calendar import (
     CalendarConnectComplete,
     CalendarConnectResult,
+    CalendarDisconnect,
+    CalendarDisconnectResult,
     CalendarRecordSync,
     CalendarRecordSyncResult,
     CalendarSyncBusy,
@@ -53,8 +55,42 @@ SYNC_FAILED = "calendar_sync_failed"  # the desk item's reason
 
 def register(bus: CommandBus) -> None:
     bus.register("calendar.connect_complete", calendar_connect_complete)
+    bus.register("calendar.disconnect", calendar_disconnect)
     bus.register("calendar.record_sync", calendar_record_sync)
     bus.register("calendar.sync_busy", calendar_sync_busy)
+
+
+def calendar_disconnect(ctx: CommandContext, inp: CalendarDisconnect) -> CalendarDisconnectResult:
+    """Stop Google sync for a doctor. The refresh token is dropped, so nothing reaches Google
+    again until they connect anew; their visits stay booked in Doclobby."""
+    doctor = ctx.conn.execute(
+        select(host.c.user_id)
+        .where(host.c.org_id == ctx.org_id, host.c.id == inp.host_id)
+        .with_for_update()
+    ).first()
+    if doctor is None:
+        raise CommandError(ErrorCode.NOT_FOUND, "No such doctor")
+    if ctx.actor.type == "host" and doctor.user_id != ctx.actor.id:
+        raise CommandError(ErrorCode.FORBIDDEN, "A doctor may only disconnect their own calendar")
+    gone = ctx.conn.execute(
+        update(calendar_connection)
+        .where(
+            calendar_connection.c.org_id == ctx.org_id,
+            calendar_connection.c.host_id == inp.host_id,
+            calendar_connection.c.status != "disconnected",
+        )
+        .values(status="disconnected", encrypted_refresh_token=None, updated_at=func.now())
+        .returning(calendar_connection.c.id)
+    ).first()
+    if gone is None:
+        raise CommandError(ErrorCode.INVALID_STATE, "Google Calendar is not connected")
+    ctx.emit(
+        EventType.CALENDAR_DISCONNECTED,
+        "calendar_connection",
+        gone.id,
+        after={"host_id": inp.host_id, "status": "disconnected"},
+    )
+    return CalendarDisconnectResult(host_id=inp.host_id)
 
 
 def calendar_connect_complete(
