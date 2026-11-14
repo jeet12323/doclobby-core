@@ -1,0 +1,306 @@
+"""Setting a clinic up (task J3): the clinic, its people, its doctors, types and hours.
+
+These commands were in `packages/contracts` from the start with nothing behind them, so the
+pilot clinic was seeded by hand. The setup screens need them for real, and so does every
+clinic after the first.
+
+Two things hold throughout:
+- A clinic only ever touches its own rows. Every statement carries `org_id`, and anything
+  named in an input (a user, a doctor, a visit type) is checked to be this clinic's before it
+  is used, so a guessed id from another clinic is `NOT_FOUND`, never a silent cross-write.
+- A doctor may work on their own column, and on nobody else's. `availability.save` takes a
+  `host_id`, so when the caller is a `host` the handler checks that the host row belongs to
+  that user. Without it, letting doctors in at all would let any doctor rewrite any other
+  doctor's hours (J8 widens the booking commands the same way, with the same check). Adding
+  or renaming a doctor stays with the owner, as the contract says.
+
+Tokens: `org.create` and `user.create` return an API token once and store only its hash, as
+`api_key.create` does. The command log never keeps the response for either (`returns_secret`),
+so a replayed idempotency key cannot hand the token out a second time.
+"""
+
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import Connection, delete, func, insert, select, update
+
+from packages.contracts.errors import ErrorCode
+from packages.contracts.events import EventType
+from packages.contracts.setup import (
+    AppointmentTypeResult,
+    AppointmentTypeUpsert,
+    AvailabilitySave,
+    AvailabilitySaveResult,
+    HostResult,
+    HostUpsert,
+    OrgCreate,
+    OrgCreateResult,
+    OrgResult,
+    OrgUpdateProfile,
+    UserCreate,
+    UserCreateResult,
+)
+from packages.core.api_keys import hash_key, new_key
+from packages.core.bus import CommandBus, CommandContext, CommandError
+from packages.db.schema import appointment_type, availability_rule, host, org, user_account
+
+
+def register(bus: CommandBus) -> None:
+    bus.register("org.create", org_create, creates_org=True)
+    bus.register("org.update_profile", org_update_profile)
+    bus.register("user.create", user_create)
+    bus.register("host.upsert", host_upsert)
+    bus.register("appointment_type.upsert", appointment_type_upsert)
+    bus.register("availability.save", availability_save)
+
+
+def org_create(ctx: CommandContext, inp: OrgCreate) -> OrgCreateResult:
+    """The clinic and its owner, in one transaction. The org id comes from the bus.
+
+    Running it twice with the same idempotency key replays nothing (the token is a secret),
+    so it refuses rather than making a second owner for a clinic that already exists.
+    """
+    existing = ctx.conn.execute(select(org.c.id).where(org.c.id == ctx.org_id)).first()
+    if existing is not None:
+        raise CommandError(ErrorCode.INVALID_STATE, "That clinic already exists")
+
+    ctx.conn.execute(
+        insert(org).values(
+            id=ctx.org_id,
+            name=inp.name,
+            timezone=inp.timezone,
+            locale=inp.locale,
+            settings=inp.settings,
+            created_at=func.now(),
+        )
+    )
+    owner_id, token = uuid.uuid4(), new_key()
+    ctx.conn.execute(
+        insert(user_account).values(
+            id=owner_id,
+            org_id=ctx.org_id,
+            display_name=inp.owner_display_name,
+            role="owner",
+            api_token_hash=hash_key(token),
+            active=True,
+            created_at=func.now(),
+        )
+    )
+    ctx.emit(
+        EventType.ORG_CREATED,
+        "org",
+        ctx.org_id,
+        after={"name": inp.name, "timezone": inp.timezone, "owner_user_id": str(owner_id)},
+    )
+    return OrgCreateResult(org_id=ctx.org_id, owner_user_id=owner_id, owner_api_token=token)
+
+
+def org_update_profile(ctx: CommandContext, inp: OrgUpdateProfile) -> OrgResult:
+    """Edit the clinic. `settings` is merged key by key, so one screen cannot wipe another's."""
+    row = ctx.conn.execute(
+        select(org.c.name, org.c.timezone, org.c.locale, org.c.settings)
+        .where(org.c.id == ctx.org_id)
+        .with_for_update()
+    ).first()
+    if row is None:
+        raise CommandError(ErrorCode.NOT_FOUND, "No such clinic")
+
+    changes: dict[str, Any] = {
+        field: value
+        for field, value in (
+            ("name", inp.name),
+            ("timezone", inp.timezone),
+            ("locale", inp.locale),
+        )
+        if value is not None
+    }
+    if inp.settings:
+        changes["settings"] = {**(row.settings or {}), **inp.settings}
+    if changes:
+        ctx.conn.execute(update(org).where(org.c.id == ctx.org_id).values(**changes))
+    ctx.emit(
+        EventType.ORG_PROFILE_UPDATED,
+        "org",
+        ctx.org_id,
+        # Settings hold clinic text, never patient data, but keys alone say enough here.
+        after={"fields": sorted(changes), "settings_keys": sorted(inp.settings)},
+    )
+    return OrgResult(org_id=ctx.org_id)
+
+
+def user_create(ctx: CommandContext, inp: UserCreate) -> UserCreateResult:
+    """Add a person at the desk. J2 replaces the token with an invite and a sign-in."""
+    user_id, token = uuid.uuid4(), new_key()
+    ctx.conn.execute(
+        insert(user_account).values(
+            id=user_id,
+            org_id=ctx.org_id,
+            display_name=inp.display_name,
+            role=inp.role,
+            api_token_hash=hash_key(token),
+            active=True,
+            created_at=func.now(),
+        )
+    )
+    ctx.emit(
+        EventType.USER_CREATED,
+        "user_account",
+        user_id,
+        after={"role": inp.role},  # never the name: rule 13
+    )
+    return UserCreateResult(user_id=user_id, api_token=token)
+
+
+def host_upsert(ctx: CommandContext, inp: HostUpsert) -> HostResult:
+    """Add or edit a doctor. The clinic owner does this; a doctor edits their hours, not this."""
+    if inp.user_id is not None:
+        _own_row(ctx.conn, user_account, ctx.org_id, inp.user_id, "No such person")
+    if inp.host_id is None:
+        host_id = uuid.uuid4()
+        ctx.conn.execute(
+            insert(host).values(
+                id=host_id,
+                org_id=ctx.org_id,
+                user_id=inp.user_id,
+                display_name=inp.display_name,
+                active=inp.active,
+                created_at=func.now(),
+            )
+        )
+        created = True
+    else:
+        host_id = inp.host_id
+        _own_row(ctx.conn, host, ctx.org_id, host_id, "No such doctor")
+        ctx.conn.execute(
+            update(host)
+            .where(host.c.org_id == ctx.org_id, host.c.id == host_id)
+            .values(display_name=inp.display_name, active=inp.active, user_id=inp.user_id)
+        )
+        created = False
+    ctx.emit(
+        EventType.HOST_UPSERTED,
+        "host",
+        host_id,
+        after={"created": created, "active": inp.active},
+    )
+    return HostResult(host_id=host_id)
+
+
+def appointment_type_upsert(
+    ctx: CommandContext, inp: AppointmentTypeUpsert
+) -> AppointmentTypeResult:
+    """A visit type and what it costs. The fee is a decimal: money never becomes a float."""
+    values: dict[str, Any] = {
+        "name": inp.name,
+        "description": inp.description,
+        "duration_min": inp.duration_min,
+        "buffer_min": inp.buffer_min,
+        "fee_amount": inp.fee_amount,
+        "sort_order": inp.sort_order,
+        "google_color_id": inp.google_color_id,
+        "active": inp.active,
+    }
+    if inp.appointment_type_id is None:
+        type_id = uuid.uuid4()
+        ctx.conn.execute(
+            insert(appointment_type).values(
+                id=type_id,
+                org_id=ctx.org_id,
+                currency="INR",
+                approval_required=False,
+                created_at=func.now(),
+                **values,
+            )
+        )
+        created = True
+    else:
+        type_id = inp.appointment_type_id
+        _own_row(ctx.conn, appointment_type, ctx.org_id, type_id, "No such visit type")
+        ctx.conn.execute(
+            update(appointment_type)
+            .where(appointment_type.c.org_id == ctx.org_id, appointment_type.c.id == type_id)
+            .values(**values)
+        )
+        created = False
+    ctx.emit(
+        EventType.APPOINTMENT_TYPE_UPSERTED,
+        "appointment_type",
+        type_id,
+        after={"created": created, "duration_min": inp.duration_min, "active": inp.active},
+    )
+    return AppointmentTypeResult(appointment_type_id=type_id)
+
+
+def availability_save(ctx: CommandContext, inp: AvailabilitySave) -> AvailabilitySaveResult:
+    """Replace one doctor's weekly hours.
+
+    The whole week is replaced in this transaction: the screen sends the week it is showing,
+    so a rule it deleted is gone, and nothing is left half-saved. Visits already booked stay
+    where they are; hours decide what may be booked next, not what was.
+    """
+    _host_of_caller(ctx, inp.host_id)
+    for rule in inp.rules:
+        if rule.start_time >= rule.end_time:
+            raise CommandError(ErrorCode.VALIDATION_ERROR, "Hours must start before they end")
+        dates = (rule.valid_from, rule.valid_to)
+        if all(d is not None for d in dates) and rule.valid_to < rule.valid_from:  # type: ignore[operator]
+            raise CommandError(ErrorCode.VALIDATION_ERROR, "Dates must start before they end")
+        for type_id in rule.appointment_type_ids:
+            _own_row(ctx.conn, appointment_type, ctx.org_id, type_id, "No such visit type")
+
+    ctx.conn.execute(
+        delete(availability_rule).where(
+            availability_rule.c.org_id == ctx.org_id,
+            availability_rule.c.host_id == inp.host_id,
+        )
+    )
+    now = datetime.now(UTC)
+    if inp.rules:
+        ctx.conn.execute(
+            insert(availability_rule),
+            [
+                {
+                    "id": uuid.uuid4(),
+                    "org_id": ctx.org_id,
+                    "host_id": inp.host_id,
+                    "weekday": rule.weekday,
+                    "start_time": rule.start_time,
+                    "end_time": rule.end_time,
+                    "appointment_type_ids": list(rule.appointment_type_ids),
+                    "valid_from": rule.valid_from,
+                    "valid_to": rule.valid_to,
+                    "created_at": now,
+                }
+                for rule in inp.rules
+            ],
+        )
+    ctx.emit(
+        EventType.AVAILABILITY_SAVED,
+        "host",
+        inp.host_id,
+        after={"rule_count": len(inp.rules)},
+    )
+    return AvailabilitySaveResult(host_id=inp.host_id, rule_count=len(inp.rules))
+
+
+def _own_row(
+    conn: Connection, table: Any, org_id: uuid.UUID, row_id: uuid.UUID, missing: str
+) -> None:
+    """The row must be this clinic's. Another clinic's id reads as missing, and says no more."""
+    found = conn.execute(
+        select(table.c.id).where(table.c.org_id == org_id, table.c.id == row_id)
+    ).first()
+    if found is None:
+        raise CommandError(ErrorCode.NOT_FOUND, missing)
+
+
+def _host_of_caller(ctx: CommandContext, host_id: uuid.UUID) -> None:
+    """The doctor exists here, and a doctor caller is that doctor."""
+    row = ctx.conn.execute(
+        select(host.c.user_id).where(host.c.org_id == ctx.org_id, host.c.id == host_id)
+    ).first()
+    if row is None:
+        raise CommandError(ErrorCode.NOT_FOUND, "No such doctor")
+    if ctx.actor.type == "host" and row.user_id != ctx.actor.id:
+        raise CommandError(ErrorCode.FORBIDDEN, "A doctor may only change their own column")
