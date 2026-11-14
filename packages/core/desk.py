@@ -147,9 +147,9 @@ def day(conn: Connection, org_id: uuid.UUID, on: date, timezone: ZoneInfo) -> Da
         )
     ]
     visits = [
-        _day_booking(row)
+        day_booking(row)
         for row in conn.execute(
-            _booking_query(org_id)
+            booking_query(org_id)
             .where(booking.c.starts_at >= start, booking.c.starts_at < end)
             .where(
                 or_(
@@ -212,7 +212,7 @@ def _sessions(
     return [Session(start_time=s, end_time=e) for s, e in found]
 
 
-def _booking_query(org_id: uuid.UUID) -> Select[tuple[object, ...]]:
+def booking_query(org_id: uuid.UUID) -> Select[tuple[object, ...]]:
     return (
         select(
             booking.c.id,
@@ -245,7 +245,7 @@ def _booking_query(org_id: uuid.UUID) -> Select[tuple[object, ...]]:
     )
 
 
-def _day_booking(row: Any) -> DayBooking:
+def day_booking(row: Any) -> DayBooking:
     return DayBooking(
         booking_id=row.id,
         host_id=row.host_id,
