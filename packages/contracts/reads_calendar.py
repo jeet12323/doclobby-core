@@ -88,3 +88,15 @@ class CalendarConnection(Model):
     connected: bool
     google_email: str | None = None
     calendar_name: str = "Doclobby Appointments"
+
+
+class GoogleConnectLink(Model):
+    """A signed link that starts one doctor's Google connect (B4).
+
+    POST /v1/hosts/{host_id}/google-calendar/connect-link. A doctor gets one for themselves; an
+    owner or admin gets one for any doctor at the clinic, to open or to send on. It works for
+    7 days, for that doctor only. Opening it needs no Doclobby session: the link is the grant.
+    """
+
+    url: str
+    expires_at: datetime
