@@ -16,10 +16,11 @@ from datetime import date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Connection, Row, select
+from sqlalchemy import Connection, Row, func, select
 
 from packages.contracts.reads_calendar import (
     BusyInterval,
+    FreeTime,
     HostCalendar,
     HoursBlock,
     HoursException,
@@ -31,6 +32,9 @@ from packages.db.schema import host as host_table
 
 KIND = {"extra": "open", "blocked": "closed"}  # database word -> contract word
 MAX_DAYS = 62
+MIN_FREE = timedelta(minutes=5)  # shorter scraps are not worth a green block
+# Bookings that hold their time; an expired hold is "expired", so it frees it.
+TAKES_TIME = ("held", "booked", "confirmed", "arrived", "in_consult", "completed", "no_show")
 
 
 def host_calendar(
@@ -40,6 +44,7 @@ def host_calendar(
     first: date,
     last: date,
     timezone: ZoneInfo,
+    now: datetime | None = None,
 ) -> HostCalendar | None:
     """`first` to `last`, both included, in the clinic's time zone; None for no such doctor."""
     found = conn.execute(
@@ -104,6 +109,28 @@ def host_calendar(
         .order_by(booking.c.starts_at)
     ).all()
 
+    taken = conn.execute(
+        select(booking.c.starts_at, booking.c.occupied_until, booking.c.ends_at).where(
+            booking.c.org_id == org_id,
+            booking.c.host_id == host_id,
+            booking.c.status.in_(TAKES_TIME),
+            booking.c.starts_at < end,
+            func.coalesce(booking.c.occupied_until, booking.c.ends_at) > start,
+        )
+    ).all()
+    gone = [(start, now)] if now is not None and now > start else []
+    blocking = (
+        gone
+        + [(t.starts_at, t.occupied_until or t.ends_at) for t in taken]
+        + [(b.starts_at, b.ends_at) for b in busy]
+    )
+    free = [
+        FreeTime(starts_at=p.starts_at, ends_at=p.ends_at)
+        for block in hours
+        for p in _cut(block, blocking)
+        if p.ends_at - p.starts_at >= MIN_FREE
+    ]
+
     return HostCalendar(
         host_id=host_id,
         from_date=first,
@@ -123,6 +150,7 @@ def host_calendar(
         ],
         busy=[BusyInterval(starts_at=b.starts_at, ends_at=b.ends_at) for b in busy],
         visits=[desk.day_booking(v) for v in visits],
+        free=free,
     )
 
 

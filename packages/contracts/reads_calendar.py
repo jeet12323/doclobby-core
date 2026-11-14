@@ -71,6 +71,16 @@ class BusyInterval(Model):
     ends_at: datetime
 
 
+class FreeTime(Model):
+    """Open hours nobody has taken: not booked, not held, not busy in Google, not past.
+
+    Drawn as green "Open" blocks. A visit's gap after it counts as taken.
+    """
+
+    starts_at: datetime
+    ends_at: datetime
+
+
 class HostCalendar(Model):
     host_id: UUID
     from_date: date
@@ -81,6 +91,7 @@ class HostCalendar(Model):
     exceptions: list[HoursException]
     busy: list[BusyInterval]
     visits: list[DayBooking]
+    free: list[FreeTime] = []
 
 
 class CalendarConnection(Model):
