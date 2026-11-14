@@ -73,6 +73,10 @@ from packages.contracts.setup import (
     AppointmentTypeUpsert,
     AvailabilitySave,
     AvailabilitySaveResult,
+    ClinicOnboard,
+    ClinicOnboardResult,
+    ClinicReinvite,
+    ClinicReinviteResult,
     HostOfferTypes,
     HostOfferTypesResult,
     HostResult,
@@ -120,7 +124,12 @@ def _c(
     return CommandContract(i, o, frozenset(allowed), summary, returns_secret)
 
 
-STAFF: set[ActorType] = {"owner", "desk"}
+# A MedCareCrew admin (migration 0009) may do whatever an owner may, in the org they signed in
+# to. That org is always MedCareCrew's own, never a clinic's: the bus takes the org from the
+# session, so this widens what an admin may run, not where. A clinic is reached only through
+# `clinic.onboard` (make it and invite its people) and `clinic.reinvite` (one more invite).
+OWNER: set[ActorType] = {"owner", "admin"}
+STAFF: set[ActorType] = OWNER | {"desk"}
 # A doctor acts on their own column: their hours, their visit types, their own setup.
 # Only commands whose handler is still to be written carry this today. Widening a command
 # that already has a handler, such as slot.hold or booking.create, waits for J8, where the
@@ -172,11 +181,27 @@ COMMANDS: dict[str, CommandContract] = {
         ConversationHandBack, ConversationResult, STAFF, "Let the assistant answer again"
     ),
     # Desk items
-    "item.create": _c(ItemCreate, ItemResult, STAFF | {"system"}, "Create a desk item"),
+    "item.create": _c(ItemCreate, ItemResult, STAFF | {"system", "admin"}, "Create a desk item"),
     "item.claim": _c(ItemClaim, ItemResult, STAFF, "Take a desk item"),
     "item.unclaim": _c(ItemUnclaim, ItemResult, STAFF, "Put a desk item back"),
     "item.resolve": _c(ItemResolve, ItemResult, STAFF, "Close a desk item"),
     # Setting the clinic up
+    "clinic.onboard": _c(
+        ClinicOnboard,
+        ClinicOnboardResult,
+        {"admin"},
+        "MedCareCrew starts a clinic and invites its people",
+        returns_secret=True,
+    ),
+    "clinic.reinvite": _c(
+        ClinicReinvite,
+        ClinicReinviteResult,
+        {"admin"},
+        "MedCareCrew invites one more person into a clinic, or sends an invite again",
+        returns_secret=True,
+    ),
+    # Scripts and the demo seed only. An admin uses clinic.onboard, which invites by email
+    # instead of handing back the owner's API token.
     "org.create": _c(
         OrgCreate,
         OrgCreateResult,
@@ -184,51 +209,66 @@ COMMANDS: dict[str, CommandContract] = {
         "Create an org and its owner",
         returns_secret=True,
     ),
-    "org.update_profile": _c(OrgUpdateProfile, OrgResult, {"owner", "system"}, "Edit org"),
+    "org.update_profile": _c(OrgUpdateProfile, OrgResult, OWNER | {"system", "admin"}, "Edit org"),
     "user.create": _c(
-        UserCreate, UserCreateResult, {"owner", "system"}, "Add a staff user", returns_secret=True
+        UserCreate,
+        UserCreateResult,
+        OWNER | {"system", "admin"},
+        "Add a staff user",
+        returns_secret=True,
     ),
     "invite.create": _c(
         InviteCreate,
         InviteResult,
-        {"owner", "system"},
+        OWNER | {"system", "admin"},
         "Invite a colleague",
         returns_secret=True,
     ),
     "invite.resend": _c(
         InviteResend,
         InviteResult,
-        {"owner", "system"},
+        OWNER | {"system", "admin"},
         "Send the invite again",
         returns_secret=True,
     ),
     "invite.accept": _c(
-        InviteAccept, InviteAcceptResult, {"system"}, "Turn an accepted invite into a user"
+        InviteAccept, InviteAcceptResult, {"system", "admin"}, "Turn an accepted invite into a user"
     ),
     "setup.complete": _c(SetupComplete, SetupCompleteResult, WITH_HOST, "My setup is done"),
     "api_key.create": _c(
         ApiKeyCreate,
         ApiKeyCreateResult,
-        {"owner", "system"},
+        OWNER | {"system", "admin"},
         "Create the org's API key for third-party platforms, replacing any active one",
         returns_secret=True,
     ),
-    "api_key.revoke": _c(ApiKeyRevoke, ApiKeyResult, {"owner", "system"}, "Revoke an API key"),
-    "host.upsert": _c(HostUpsert, HostResult, {"owner", "system"}, "Add or edit a doctor"),
+    "api_key.revoke": _c(
+        ApiKeyRevoke, ApiKeyResult, OWNER | {"system", "admin"}, "Revoke an API key"
+    ),
+    "host.upsert": _c(HostUpsert, HostResult, OWNER | {"system", "admin"}, "Add or edit a doctor"),
     "host.offer_types": _c(
         HostOfferTypes, HostOfferTypesResult, WITH_HOST, "Which visit types a doctor offers"
     ),
     "appointment_type.upsert": _c(
-        AppointmentTypeUpsert, AppointmentTypeResult, WITH_HOST | {"system"}, "Add or edit a type"
+        AppointmentTypeUpsert,
+        AppointmentTypeResult,
+        WITH_HOST | {"system", "admin"},
+        "Add or edit a type",
     ),
     "availability.save": _c(
-        AvailabilitySave, AvailabilitySaveResult, WITH_HOST | {"system"}, "Replace weekly hours"
+        AvailabilitySave,
+        AvailabilitySaveResult,
+        WITH_HOST | {"system", "admin"},
+        "Replace weekly hours",
     ),
     "whatsapp.connect_complete": _c(
-        WhatsAppConnectComplete, AgentInstanceResult, {"owner", "system"}, "Link a number"
+        WhatsAppConnectComplete, AgentInstanceResult, OWNER | {"system", "admin"}, "Link a number"
     ),
     "template.set_status": _c(
-        TemplateSetStatus, TemplateResult, {"owner", "system"}, "Record Meta template status"
+        TemplateSetStatus,
+        TemplateResult,
+        OWNER | {"system", "admin"},
+        "Record Meta template status",
     ),
     # The doctor's calendar (J8)
     "availability.series_save": _c(
@@ -248,10 +288,15 @@ COMMANDS: dict[str, CommandContract] = {
     ),
     # Google Calendar
     "calendar.connect_complete": _c(
-        CalendarConnectComplete, CalendarConnectResult, {"system"}, "Store a host's connection"
+        CalendarConnectComplete,
+        CalendarConnectResult,
+        {"system", "admin"},
+        "Store a host's connection",
     ),
-    "calendar.sync_busy": _c(CalendarSyncBusy, CountResult, {"system"}, "Replace busy times"),
+    "calendar.sync_busy": _c(
+        CalendarSyncBusy, CountResult, {"system", "admin"}, "Replace busy times"
+    ),
     "calendar.record_sync": _c(
-        CalendarRecordSync, CalendarRecordSyncResult, {"system"}, "Record a Google write"
+        CalendarRecordSync, CalendarRecordSyncResult, {"system", "admin"}, "Record a Google write"
     ),
 }

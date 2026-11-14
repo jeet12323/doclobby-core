@@ -19,7 +19,9 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from packages.contracts.events import ReminderKey
 from packages.contracts.messages import InboundKind, OutboundMessage
 
-ActorType = Literal["owner", "host", "desk", "agent", "system"]
+# `admin` is MedCareCrew staff (migration 0009). An admin acts only in the MedCareCrew org,
+# like everyone else in their own; what they do for a clinic is `clinic.onboard`.
+ActorType = Literal["owner", "host", "desk", "admin", "agent", "system"]
 Channel = Literal["desk", "whatsapp", "google_calendar", "system", "api"]
 BookingStatus = Literal[
     "held",
@@ -58,7 +60,11 @@ ItemReason = Literal[
 ReplyVia = Literal["whatsapp", "phone"]
 AgentStatus = Literal["draft", "booking_live", "fully_live", "paused"]
 TemplateStatus = Literal["draft", "submitted", "approved", "rejected", "disabled"]
+# A role someone can be invited or added as. Never `admin`: admins are made only by migration
+# or scripts/sql/add_platform_admin.sql, so no clinic owner can create one.
 StaffRole = Literal["owner", "host", "desk"]
+# A role a signed-in person can have: a clinic role, or MedCareCrew's `admin`.
+AccountRole = Literal["owner", "host", "desk", "admin"]
 
 
 class Model(BaseModel):

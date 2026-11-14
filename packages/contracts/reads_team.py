@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from packages.contracts.commands import Model, StaffRole
+from packages.contracts.commands import AccountRole, Model
 
 MemberStatus = Literal["ready", "setting_up", "invited", "invite_expired"]
 WhatsAppState = Literal["connected", "in_progress", "not_started", "delayed"]
@@ -23,7 +23,7 @@ class TeamMember(Model):
     invite_id: UUID | None
     display_name: str
     email: str
-    role: StaffRole
+    role: AccountRole  # `admin` only in the MedCareCrew org's own team
     sees_patients: bool
     status: MemberStatus
     invited_at: datetime | None = None

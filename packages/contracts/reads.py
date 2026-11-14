@@ -22,13 +22,13 @@ from typing import Literal
 from uuid import UUID
 
 from packages.contracts.commands import (
+    AccountRole,
     BookingStatus,
     Channel,
     ItemReason,
     ItemType,
     Model,
     ReplyVia,
-    StaffRole,
 )
 
 CalendarSyncStatus = Literal["not_required", "pending", "synced", "failed"]
@@ -48,7 +48,7 @@ class SetupState(Model):
 class Me(Model):
     user_id: UUID
     display_name: str
-    role: StaffRole
+    role: AccountRole
     org_id: UUID
     org_name: str
     timezone: str

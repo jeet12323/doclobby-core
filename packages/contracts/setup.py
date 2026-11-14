@@ -10,9 +10,69 @@ from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
+from packages.contracts.auth import EMAIL, InviteResult
 from packages.contracts.commands import Model, StaffRole
+
+MAX_ONBOARD_PEOPLE = 20
+
+
+class ClinicPerson(Model):
+    """Someone MedCareCrew invites into a clinic. A doctor (`host`) always sees patients."""
+
+    name: str = Field(min_length=1, max_length=80)
+    email: str = EMAIL
+    role: StaffRole
+    sees_patients: bool = False
+
+
+class ClinicOnboard(Model):
+    """A MedCareCrew admin starts a clinic and invites its people, in one transaction.
+
+    Exactly one person is the owner. Everyone gets an emailed invite bound to their address.
+    The admin never becomes a member of the clinic, so they never see its patients.
+    """
+
+    name: str = Field(min_length=2, max_length=120)
+    city: str = Field(default="", max_length=80)  # kept in org.settings["city"]
+    timezone: str = "Asia/Kolkata"
+    locale: str = "en"
+    settings: dict[str, Any] = Field(default_factory=dict)
+    people: list[ClinicPerson] = Field(min_length=1, max_length=MAX_ONBOARD_PEOPLE)
+
+    @model_validator(mode="after")
+    def _one_owner_and_no_repeats(self) -> "ClinicOnboard":
+        if sum(p.role == "owner" for p in self.people) != 1:
+            raise ValueError("Exactly one person must be the clinic owner")
+        emails = [p.email.strip().lower() for p in self.people]
+        if len(set(emails)) != len(emails):
+            raise ValueError("Each person needs their own email address")
+        return self
+
+
+class ClinicOnboardResult(Model):
+    """The new clinic and its invites. The tokens are emailed and left out of the reply."""
+
+    org_id: UUID
+    invites: list[InviteResult]
+    invites_sent: int
+
+
+class ClinicReinvite(Model):
+    """A MedCareCrew admin invites one more person into a clinic, or sends an invite again.
+
+    An address with an open invite gets a fresh link (the old one stops working); an address
+    that has already signed in there is refused. The clinic is named here, not taken from the
+    admin's session: this and `clinic.onboard` are the only ways an admin reaches a clinic.
+    """
+
+    org_id: UUID
+    person: ClinicPerson
+
+
+class ClinicReinviteResult(InviteResult):
+    org_id: UUID
 
 
 class OrgCreate(Model):
