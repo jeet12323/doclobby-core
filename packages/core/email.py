@@ -12,9 +12,8 @@ here because neither needs an account:
   existing: the code is in the server's own log, where only they can read it.
 - `NullEmailSender` accepts and discards, for tests that do not care.
 
-The real adapter belongs in `apps/`, the composition root, once the founders pick a service
-(see `docs/decisions/0010-email-provider.md`). Until then the API refuses to send rather than
-pretending: `auth.code` says it sent nothing, and the sign-in screen says so plainly.
+The real adapter lives in `apps/`, the composition root: Resend, in `apps/api/resend_email.py`
+(decision 0010), chosen with `EMAIL_PROVIDER=resend`.
 
 Rule 13: an address is written to the log only at DEBUG, and a code or an invite token never
 is. The body never reaches the log at all.
