@@ -15,9 +15,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import Connection, Engine, select, text
+from sqlalchemy import Connection, Engine, func, select, text
 
-from packages.db.schema import appointment_type, booking, client, host, org
+from packages.db.schema import appointment_service, appointment_type, booking, client, host, org
 
 LIVE = ("booked", "confirmed")
 
@@ -35,10 +35,14 @@ class ClinicView:
 
 @dataclass(frozen=True)
 class ServiceView:
+    """One bookable thing: a visit type, or one service under it (decision 0011)."""
+
     appointment_type_id: uuid.UUID
     name: str
     duration_min: int
     fee_amount: Decimal | None
+    service_id: uuid.UUID | None = None
+    type_name: str | None = None  # set for a service: the visit type it is under
 
 
 @dataclass(frozen=True)
@@ -53,7 +57,8 @@ class BookingView:
     client_id: uuid.UUID
     client_name: str
     appointment_type_id: uuid.UUID
-    service_name: str
+    service_id: uuid.UUID | None
+    service_name: str  # the service's name when the booking has one, else the visit type's
     host_id: uuid.UUID
     host_name: str
     starts_at: datetime
@@ -68,6 +73,18 @@ def read(engine: Engine, org_id: uuid.UUID) -> Iterator[Connection]:
     with engine.connect() as conn, conn.begin():
         conn.execute(text("SET TRANSACTION READ ONLY"))
         conn.execute(text("SELECT set_config('app.org_id', :o, true)"), {"o": str(org_id)})
+        yield conn
+
+
+@contextmanager
+def read_all_orgs(engine: Engine) -> Iterator[Connection]:
+    """A read-only transaction across every org, for MedCareCrew admin screens only.
+
+    No `app.org_id` is set: once the app stops connecting as the table owner, this needs a
+    role that may read every org (the admin screens' own decision, not a per-route bypass).
+    """
+    with engine.connect() as conn, conn.begin():
+        conn.execute(text("SET TRANSACTION READ ONLY"))
         yield conn
 
 
@@ -87,12 +104,33 @@ def clinic_info(conn: Connection, org_id: uuid.UUID) -> ClinicView:
 
 
 def services(conn: Connection, org_id: uuid.UUID) -> list[ServiceView]:
-    rows = conn.execute(
+    """What a patient can book. A type with active services is listed once per service, at
+    the service's own fee; a type without is listed as itself (decision 0011)."""
+    types = conn.execute(
         select(appointment_type)
         .where(appointment_type.c.org_id == org_id, appointment_type.c.active)
         .order_by(appointment_type.c.sort_order, appointment_type.c.name)
-    )
-    return [ServiceView(r.id, r.name, r.duration_min, r.fee_amount) for r in rows]
+    ).all()
+    under: dict[uuid.UUID, list[ServiceView]] = {}
+    for s in conn.execute(
+        select(appointment_service)
+        .where(appointment_service.c.org_id == org_id, appointment_service.c.active)
+        .order_by(appointment_service.c.sort_order, appointment_service.c.name)
+    ):
+        under.setdefault(s.appointment_type_id, []).append(
+            ServiceView(s.appointment_type_id, s.name, 0, s.fee_amount, s.id)
+        )
+    found: list[ServiceView] = []
+    for t in types:
+        listed = under.get(t.id)
+        if not listed:
+            found.append(ServiceView(t.id, t.name, t.duration_min, t.fee_amount))
+            continue
+        found.extend(
+            ServiceView(t.id, s.name, t.duration_min, s.fee_amount, s.service_id, t.name)
+            for s in listed
+        )
+    return found
 
 
 def contact_clients(conn: Connection, org_id: uuid.UUID, contact_id: uuid.UUID) -> list[ClientView]:
@@ -112,11 +150,14 @@ def contact_bookings(
         select(
             booking,
             client.c.full_name,
-            appointment_type.c.name.label("service_name"),
+            func.coalesce(appointment_service.c.name, appointment_type.c.name).label(
+                "service_name"
+            ),
             host.c.display_name,
         )
         .join(client, client.c.id == booking.c.client_id)
         .join(appointment_type, appointment_type.c.id == booking.c.appointment_type_id)
+        .outerjoin(appointment_service, appointment_service.c.id == booking.c.service_id)
         .join(host, host.c.id == booking.c.host_id)
         .where(
             booking.c.org_id == org_id,
@@ -132,6 +173,7 @@ def contact_bookings(
             client_id=r.client_id,
             client_name=r.full_name,
             appointment_type_id=r.appointment_type_id,
+            service_id=r.service_id,
             service_name=r.service_name,
             host_id=r.host_id,
             host_name=r.display_name,

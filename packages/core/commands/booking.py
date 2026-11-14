@@ -35,7 +35,7 @@ from packages.contracts.events import EventType
 from packages.core.availability import is_bookable, load_availability
 from packages.core.bus import CommandBus, CommandContext, CommandError
 from packages.core.commands import booking_effects as effects
-from packages.db.schema import appointment_type, booking, client, host, org
+from packages.db.schema import appointment_service, appointment_type, booking, client, host, org
 
 HOLD_MINUTES = 10
 AGENT_LEAD = timedelta(minutes=30)
@@ -65,6 +65,7 @@ def slot_hold(ctx: CommandContext, inp: SlotHold) -> SlotHoldResult:
     kind = _active_row(ctx, appointment_type, inp.appointment_type_id)
     if kind is None:
         raise CommandError(ErrorCode.NOT_FOUND, "No such appointment type")
+    _check_service(ctx, inp.appointment_type_id, inp.service_id)
 
     starts_at = inp.starts_at
     ends_at = starts_at + timedelta(minutes=kind.duration_min)
@@ -87,6 +88,7 @@ def slot_hold(ctx: CommandContext, inp: SlotHold) -> SlotHoldResult:
             host_id=inp.host_id,
             client_id=inp.client_id,
             appointment_type_id=inp.appointment_type_id,
+            service_id=inp.service_id,
             starts_at=starts_at,
             ends_at=ends_at,
             occupied_until=occupied_until,
@@ -217,6 +219,7 @@ def booking_reschedule(ctx: CommandContext, inp: BookingReschedule) -> BookingRe
         current,
         host_id=hold.host_id,
         appointment_type_id=hold.appointment_type_id,
+        service_id=hold.service_id,
         starts_at=hold.starts_at,
         ends_at=hold.ends_at,
         occupied_until=hold.occupied_until,
@@ -263,6 +266,26 @@ def _active_row(ctx: CommandContext, table: Any, row_id: uuid.UUID) -> Row[Any] 
     return ctx.conn.execute(
         select(table).where(table.c.org_id == ctx.org_id, table.c.id == row_id, table.c.active)
     ).first()
+
+
+def _check_service(ctx: CommandContext, type_id: uuid.UUID, service_id: uuid.UUID | None) -> None:
+    """A type with active services is booked as one of them; one without, as itself (0011).
+
+    The database also refuses a service from another visit type (booking_service_of_type).
+    """
+    offered = set(
+        ctx.conn.execute(
+            select(appointment_service.c.id).where(
+                appointment_service.c.org_id == ctx.org_id,
+                appointment_service.c.appointment_type_id == type_id,
+                appointment_service.c.active,
+            )
+        ).scalars()
+    )
+    if service_id is None and offered:
+        raise CommandError(ErrorCode.VALIDATION_ERROR, "Pick a service for this visit type")
+    if service_id is not None and service_id not in offered:
+        raise CommandError(ErrorCode.NOT_FOUND, "No such service")
 
 
 def _own_client(ctx: CommandContext, client_id: uuid.UUID) -> None:

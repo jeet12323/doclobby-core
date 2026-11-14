@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import Connection, Select, and_, func, or_, select
 
 from packages.contracts.reads import (
+    AppointmentService,
     AppointmentType,
     AppointmentTypeList,
     DayBooking,
@@ -39,6 +40,7 @@ from packages.contracts.reads_chat import ChatMessage, Conversation
 from packages.core.availability import load_availability
 from packages.core.slots import find_slots
 from packages.db.schema import (
+    appointment_service,
     appointment_type,
     booking,
     calendar_connection,
@@ -210,6 +212,7 @@ def _booking_query(org_id: uuid.UUID) -> Select[tuple[object, ...]]:
             booking.c.host_id,
             booking.c.client_id,
             booking.c.appointment_type_id,
+            booking.c.service_id,
             booking.c.starts_at,
             booking.c.ends_at,
             booking.c.status,
@@ -223,11 +226,13 @@ def _booking_query(org_id: uuid.UUID) -> Select[tuple[object, ...]]:
             client.c.full_name.label("client_name"),
             contact.c.phone_e164,
             appointment_type.c.name.label("service_name"),
+            appointment_service.c.name.label("service_label"),
         )
         .select_from(
             booking.join(client, client.c.id == booking.c.client_id)
             .join(contact, contact.c.id == client.c.contact_id)
             .join(appointment_type, appointment_type.c.id == booking.c.appointment_type_id)
+            .outerjoin(appointment_service, appointment_service.c.id == booking.c.service_id)
         )
         .where(booking.c.org_id == org_id)
     )
@@ -242,6 +247,8 @@ def _day_booking(row: Any) -> DayBooking:
         phone_e164=row.phone_e164,
         service_name=row.service_name,
         appointment_type_id=row.appointment_type_id,
+        service_id=row.service_id,
+        service_label=row.service_label,
         starts_at=row.starts_at,
         ends_at=row.ends_at,
         status=row.status,
@@ -371,7 +378,8 @@ def appointment_types(conn: Connection, org_id: uuid.UUID) -> AppointmentTypeLis
         select(appointment_type)
         .where(appointment_type.c.org_id == org_id, appointment_type.c.active)
         .order_by(appointment_type.c.sort_order, appointment_type.c.name)
-    )
+    ).all()
+    services = services_by_type(conn, org_id)
     return AppointmentTypeList(
         appointment_types=[
             AppointmentType(
@@ -384,10 +392,29 @@ def appointment_types(conn: Connection, org_id: uuid.UUID) -> AppointmentTypeLis
                 sort_order=row.sort_order,
                 google_color_id=row.google_color_id,
                 active=row.active,
+                services=services.get(row.id, []),
             )
             for row in rows
         ]
     )
+
+
+def services_by_type(
+    conn: Connection, org_id: uuid.UUID
+) -> dict[uuid.UUID, list[AppointmentService]]:
+    """Each visit type's active services, in the clinic's order (decision 0011)."""
+    found: dict[uuid.UUID, list[AppointmentService]] = {}
+    for s in conn.execute(
+        select(appointment_service)
+        .where(appointment_service.c.org_id == org_id, appointment_service.c.active)
+        .order_by(appointment_service.c.sort_order, appointment_service.c.name)
+    ):
+        found.setdefault(s.appointment_type_id, []).append(
+            AppointmentService(
+                service_id=s.id, name=s.name, fee_amount=s.fee_amount, sort_order=s.sort_order
+            )
+        )
+    return found
 
 
 def slots_on(

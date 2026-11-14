@@ -44,13 +44,21 @@ from packages.contracts.setup import (
     OrgCreateResult,
     OrgResult,
     OrgUpdateProfile,
+    ServiceInput,
     UserCreate,
     UserCreateResult,
 )
 from packages.core.api_keys import hash_key, new_key
 from packages.core.bus import CommandBus, CommandContext, CommandError
 from packages.core.commands.invites import invite_create
-from packages.db.schema import appointment_type, availability_rule, host, org, user_account
+from packages.db.schema import (
+    appointment_service,
+    appointment_type,
+    availability_rule,
+    host,
+    org,
+    user_account,
+)
 
 
 def register(bus: CommandBus) -> None:
@@ -294,13 +302,68 @@ def appointment_type_upsert(
             .values(**values)
         )
         created = False
-    ctx.emit(
-        EventType.APPOINTMENT_TYPE_UPSERTED,
-        "appointment_type",
-        type_id,
-        after={"created": created, "duration_min": inp.duration_min, "active": inp.active},
-    )
+    after: dict[str, Any] = {
+        "created": created,
+        "duration_min": inp.duration_min,
+        "active": inp.active,
+    }
+    if inp.services is not None:
+        after["service_ids"] = _save_services(ctx, type_id, inp.services)
+    ctx.emit(EventType.APPOINTMENT_TYPE_UPSERTED, "appointment_type", type_id, after=after)
     return AppointmentTypeResult(appointment_type_id=type_id)
+
+
+def _save_services(
+    ctx: CommandContext, type_id: uuid.UUID, services: list[ServiceInput]
+) -> list[uuid.UUID]:
+    """Make the type's services exactly `services` (decision 0011). Returns the active ids.
+
+    The type row is locked first, so two saves of one type queue instead of mixing. Every
+    service is switched off, then each listed one is written back: final names are distinct
+    (the contract checks), so swapping two names never trips the unique index halfway.
+    """
+    ctx.conn.execute(
+        select(appointment_type.c.id)
+        .where(appointment_type.c.org_id == ctx.org_id, appointment_type.c.id == type_id)
+        .with_for_update()
+    )
+    mine = appointment_service.c.org_id == ctx.org_id
+    of_type = appointment_service.c.appointment_type_id == type_id
+    saved = set(ctx.conn.execute(select(appointment_service.c.id).where(mine, of_type)).scalars())
+    if any(s.service_id is not None and s.service_id not in saved for s in services):
+        raise CommandError(ErrorCode.NOT_FOUND, "No such service")
+    ctx.conn.execute(update(appointment_service).where(mine, of_type).values(active=False))
+    active: list[uuid.UUID] = []
+    for s in services:
+        values = {
+            "name": s.name.strip(),
+            "fee_amount": s.fee_amount,
+            "sort_order": s.sort_order,
+            "active": s.active,
+        }
+        if s.service_id is None:
+            if not s.active:
+                continue  # a new row removed before it was saved
+            service_id = uuid.uuid4()
+            ctx.conn.execute(
+                insert(appointment_service).values(
+                    id=service_id,
+                    org_id=ctx.org_id,
+                    appointment_type_id=type_id,
+                    created_at=func.now(),
+                    **values,
+                )
+            )
+        else:
+            service_id = s.service_id
+            ctx.conn.execute(
+                update(appointment_service)
+                .where(mine, appointment_service.c.id == service_id)
+                .values(**values)
+            )
+        if s.active:
+            active.append(service_id)
+    return active
 
 
 def availability_save(ctx: CommandContext, inp: AvailabilitySave) -> AvailabilitySaveResult:
