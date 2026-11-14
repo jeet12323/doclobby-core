@@ -42,6 +42,11 @@ class EventType:
     ORG_CREATED = "org.created"
     ORG_PROFILE_UPDATED = "org.profile_updated"
     USER_CREATED = "user.created"
+    # Signing in (J2). An invite's token and address never reach an event.
+    INVITE_SENT = "invite.sent"
+    INVITE_ACCEPTED = "invite.accepted"
+    SESSION_STARTED = "session.started"
+    SESSION_ENDED = "session.ended"
     HOST_UPSERTED = "host.upserted"
     APPOINTMENT_TYPE_UPSERTED = "appointment_type.upserted"
     AVAILABILITY_SAVED = "availability.saved"

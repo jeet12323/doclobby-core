@@ -185,8 +185,20 @@ COMMANDS: dict[str, CommandContract] = {
     "user.create": _c(
         UserCreate, UserCreateResult, {"owner", "system"}, "Add a staff user", returns_secret=True
     ),
-    "invite.create": _c(InviteCreate, InviteResult, {"owner", "system"}, "Invite a colleague"),
-    "invite.resend": _c(InviteResend, InviteResult, {"owner", "system"}, "Send the invite again"),
+    "invite.create": _c(
+        InviteCreate,
+        InviteResult,
+        {"owner", "system"},
+        "Invite a colleague",
+        returns_secret=True,
+    ),
+    "invite.resend": _c(
+        InviteResend,
+        InviteResult,
+        {"owner", "system"},
+        "Send the invite again",
+        returns_secret=True,
+    ),
     "invite.accept": _c(
         InviteAccept, InviteAcceptResult, {"system"}, "Turn an accepted invite into a user"
     ),
