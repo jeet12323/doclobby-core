@@ -95,6 +95,21 @@ appointment_type = Table(
     _ts("created_at", nullable=False),
 )
 
+# 0010 (decision 0011): a service under a visit type, with its own name and fee. Its length
+# and gap are the visit type's. Switched off, never deleted: bookings point to it.
+appointment_service = Table(
+    "appointment_service",
+    metadata,
+    _uuid("id", primary_key=True),
+    _org(),
+    _uuid("appointment_type_id", ForeignKey("appointment_type.id"), nullable=False),
+    Column("name", Text, nullable=False),
+    Column("fee_amount", Numeric(10, 2)),
+    Column("sort_order", Integer, nullable=False),
+    Column("active", Boolean, nullable=False),
+    _ts("created_at", nullable=False),
+)
+
 # --- Signing in (0007) --------------------------------------------------------------------
 
 invite = Table(
@@ -211,7 +226,7 @@ booking = Table(
     _org(),
     _uuid("host_id", ForeignKey("host.id"), nullable=False),
     _uuid("client_id", ForeignKey("client.id"), nullable=False),
-    _uuid("service_id"),
+    _uuid("service_id"),  # 0010: with appointment_type_id, points at appointment_service
     _uuid("appointment_type_id", ForeignKey("appointment_type.id"), nullable=False),
     _ts("starts_at", nullable=False),
     _ts("ends_at", nullable=False),

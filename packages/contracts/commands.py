@@ -79,6 +79,9 @@ class SlotHold(Model):
     appointment_type_id: UUID
     client_id: UUID
     starts_at: AwareDatetime
+    # Required when the visit type has active services, and refused when it has none
+    # (decision 0011). The booking and a later reschedule keep it.
+    service_id: UUID | None = None
 
 
 class SlotHoldResult(Model):

@@ -123,6 +123,16 @@ class HostResult(Model):
     host_id: UUID
 
 
+class ServiceInput(Model):
+    """A service under a visit type (decision 0011). A null id adds one."""
+
+    service_id: UUID | None = None
+    name: str = Field(min_length=1, max_length=60)
+    fee_amount: Decimal | None = Field(default=None, ge=0)
+    sort_order: int = 0
+    active: bool = True
+
+
 class AppointmentTypeUpsert(Model):
     appointment_type_id: UUID | None = None
     name: str = Field(min_length=1, max_length=60)
@@ -133,6 +143,19 @@ class AppointmentTypeUpsert(Model):
     sort_order: int = 0
     google_color_id: str | None = Field(default=None, pattern=r"^([1-9]|1[01])$")
     active: bool = True
+    # The type's whole list of services: one left out is switched off. Empty means the type
+    # is booked as it is, at its own fee. None leaves the saved services as they are.
+    services: list[ServiceInput] | None = Field(default=None, max_length=30)
+
+    @model_validator(mode="after")
+    def _distinct_services(self) -> "AppointmentTypeUpsert":
+        names = [s.name.strip().lower() for s in self.services or [] if s.active]
+        if len(names) != len(set(names)):
+            raise ValueError("Each service under a visit type needs its own name")
+        ids = [s.service_id for s in self.services or [] if s.service_id is not None]
+        if len(ids) != len(set(ids)):
+            raise ValueError("A service is listed twice")
+        return self
 
 
 class AppointmentTypeResult(Model):

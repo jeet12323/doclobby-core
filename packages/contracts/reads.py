@@ -77,8 +77,10 @@ class DayBooking(Model):
     client_id: UUID
     client_name: str
     phone_e164: str
-    service_name: str
+    service_name: str  # the visit type's name
     appointment_type_id: UUID  # to offer the same service when shifting the visit
+    service_id: UUID | None = None  # decision 0011
+    service_label: str | None = None  # the service's own name, shown as "Procedure · Dressing"
     starts_at: datetime
     ends_at: datetime
     status: BookingStatus
@@ -142,6 +144,16 @@ class PhoneLookup(Model):
     clients: list[PhoneClient]
 
 
+class AppointmentService(Model):
+    """A service under a visit type (decision 0011): same length, its own fee."""
+
+    service_id: UUID
+    name: str
+    fee_amount: Decimal | None  # a decimal, sent as a string, like the type's fee
+    sort_order: int
+    active: bool = True
+
+
 class AppointmentType(Model):
     appointment_type_id: UUID
     name: str
@@ -154,6 +166,8 @@ class AppointmentType(Model):
     google_color_id: str | None  # Google Calendar's own colour ids, "1" to "11"
     active: bool
     host_ids: list[UUID] = []  # the doctors who offer it
+    # Active services. When there are any, a booking of this type names one (decision 0011).
+    services: list[AppointmentService] = []
 
 
 class AppointmentTypeList(Model):
