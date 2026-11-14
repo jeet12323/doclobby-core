@@ -55,8 +55,10 @@ user_account = Table(
     _org(),
     Column("display_name", Text, nullable=False),
     Column("role", Text, nullable=False),
+    Column("email", Text),  # 0006: unique per org, compared without case
     Column("api_token_hash", Text, unique=True),
     Column("active", Boolean, nullable=False),
+    _ts("setup_completed_at"),  # 0006: when this person pressed Finish
     _ts("created_at", nullable=False),
 )
 
@@ -91,12 +93,24 @@ appointment_type = Table(
     _ts("created_at", nullable=False),
 )
 
+# 0006: which visit types a doctor offers. No row for a doctor means every type.
+host_appointment_type = Table(
+    "host_appointment_type",
+    metadata,
+    _org(),
+    _uuid("host_id", ForeignKey("host.id"), primary_key=True),
+    _uuid("appointment_type_id", ForeignKey("appointment_type.id"), primary_key=True),
+    _ts("created_at", nullable=False),
+)
+
 availability_rule = Table(
     "availability_rule",
     metadata,
     _uuid("id", primary_key=True),
     _org(),
     _uuid("host_id", ForeignKey("host.id"), nullable=False),
+    _uuid("series_id", nullable=False),  # 0006: rules saved together change together
+    Column("interval_weeks", SmallInteger, nullable=False),  # 0006: 2 = every other week
     Column("weekday", SmallInteger, nullable=False),
     Column("start_time", Time, nullable=False),
     Column("end_time", Time, nullable=False),
