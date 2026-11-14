@@ -38,6 +38,8 @@ from packages.contracts.setup import (
     ClinicPerson,
     ClinicReinvite,
     ClinicReinviteResult,
+    HostOfferTypes,
+    HostOfferTypesResult,
     HostResult,
     HostUpsert,
     OrgCreate,
@@ -56,6 +58,7 @@ from packages.db.schema import (
     appointment_type,
     availability_rule,
     host,
+    host_appointment_type,
     org,
     user_account,
 )
@@ -70,6 +73,7 @@ def register(bus: CommandBus) -> None:
     bus.register("host.upsert", host_upsert)
     bus.register("appointment_type.upsert", appointment_type_upsert)
     bus.register("availability.save", availability_save)
+    bus.register("host.offer_types", host_offer_types)
 
 
 def clinic_onboard(ctx: CommandContext, inp: ClinicOnboard) -> ClinicOnboardResult:
@@ -416,6 +420,44 @@ def availability_save(ctx: CommandContext, inp: AvailabilitySave) -> Availabilit
         after={"rule_count": len(inp.rules)},
     )
     return AvailabilitySaveResult(host_id=inp.host_id, rule_count=len(inp.rules))
+
+
+def host_offer_types(ctx: CommandContext, inp: HostOfferTypes) -> HostOfferTypesResult:
+    """Which visit types this doctor offers ("I offer"). Replaces the whole set.
+
+    The doctor row is locked so two saves queue. An empty set is kept as no rows, which 0006
+    reads as "every type", so a doctor cannot switch themselves off by unticking all.
+    """
+    _host_of_caller(ctx, inp.host_id)
+    ctx.conn.execute(
+        select(host.c.id)
+        .where(host.c.org_id == ctx.org_id, host.c.id == inp.host_id)
+        .with_for_update()
+    )
+    type_ids = list(dict.fromkeys(inp.appointment_type_ids))
+    for type_id in type_ids:
+        _own_row(ctx.conn, appointment_type, ctx.org_id, type_id, "No such visit type")
+    ctx.conn.execute(
+        delete(host_appointment_type).where(
+            host_appointment_type.c.org_id == ctx.org_id,
+            host_appointment_type.c.host_id == inp.host_id,
+        )
+    )
+    if type_ids:
+        ctx.conn.execute(
+            insert(host_appointment_type),
+            [
+                {"org_id": ctx.org_id, "host_id": inp.host_id, "appointment_type_id": t}
+                for t in type_ids
+            ],
+        )
+    ctx.emit(
+        EventType.HOST_TYPES_OFFERED,
+        "host",
+        inp.host_id,
+        after={"appointment_type_ids": [str(t) for t in type_ids]},
+    )
+    return HostOfferTypesResult(host_id=inp.host_id, appointment_type_ids=type_ids)
 
 
 def _own_row(

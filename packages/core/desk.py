@@ -36,18 +36,21 @@ from packages.contracts.reads import (
     Slot,
     SlotList,
 )
+from packages.contracts.reads_calendar import AvailabilityRule, WeeklyHours
 from packages.contracts.reads_chat import ChatMessage, Conversation
 from packages.core.availability import load_availability
 from packages.core.slots import find_slots
 from packages.db.schema import (
     appointment_service,
     appointment_type,
+    availability_rule,
     booking,
     calendar_connection,
     client,
     contact,
     conversation,
     host,
+    host_appointment_type,
     item,
     org,
     user_account,
@@ -373,13 +376,14 @@ def phone_lookup(conn: Connection, org_id: uuid.UUID, phone_e164: str) -> PhoneL
 
 
 def appointment_types(conn: Connection, org_id: uuid.UUID) -> AppointmentTypeList:
-    """Every visit type the clinic offers. `host_ids` stays empty until J3 links doctors."""
+    """Every visit type the clinic offers, with the doctors who offer it."""
     rows = conn.execute(
         select(appointment_type)
         .where(appointment_type.c.org_id == org_id, appointment_type.c.active)
         .order_by(appointment_type.c.sort_order, appointment_type.c.name)
     ).all()
     services = services_by_type(conn, org_id)
+    offered_by = _offered_by(conn, org_id, [row.id for row in rows])
     return AppointmentTypeList(
         appointment_types=[
             AppointmentType(
@@ -393,9 +397,64 @@ def appointment_types(conn: Connection, org_id: uuid.UUID) -> AppointmentTypeLis
                 google_color_id=row.google_color_id,
                 active=row.active,
                 services=services.get(row.id, []),
+                host_ids=offered_by[row.id],
             )
             for row in rows
         ]
+    )
+
+
+def _offered_by(
+    conn: Connection, org_id: uuid.UUID, type_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, list[uuid.UUID]]:
+    """Which active doctors offer each type. A doctor with no "I offer" rows offers every
+    type (0006), so a clinic that never opened that screen books as before."""
+    doctors = (
+        conn.execute(
+            select(host.c.id)
+            .where(host.c.org_id == org_id, host.c.active)
+            .order_by(host.c.created_at)
+        )
+        .scalars()
+        .all()
+    )
+    chosen: dict[uuid.UUID, set[uuid.UUID]] = {}
+    for link in conn.execute(
+        select(host_appointment_type.c.host_id, host_appointment_type.c.appointment_type_id).where(
+            host_appointment_type.c.org_id == org_id
+        )
+    ):
+        chosen.setdefault(link.host_id, set()).add(link.appointment_type_id)
+    return {t: [d for d in doctors if d not in chosen or t in chosen[d]] for t in type_ids}
+
+
+def weekly_hours(conn: Connection, org_id: uuid.UUID, host_id: uuid.UUID) -> WeeklyHours | None:
+    """One doctor's weekly hours as `availability.save` last saved them; None for no doctor."""
+    found = conn.execute(
+        select(host.c.id).where(host.c.org_id == org_id, host.c.id == host_id)
+    ).first()
+    if found is None:
+        return None
+    rules = conn.execute(
+        select(availability_rule)
+        .where(availability_rule.c.org_id == org_id, availability_rule.c.host_id == host_id)
+        .order_by(availability_rule.c.weekday, availability_rule.c.start_time)
+    ).all()
+    first = rules[0] if rules else None
+    return WeeklyHours(
+        host_id=host_id,
+        rules=[
+            AvailabilityRule(
+                weekday=r.weekday,
+                start_time=r.start_time,
+                end_time=r.end_time,
+                appointment_type_ids=list(r.appointment_type_ids),
+            )
+            for r in rules
+        ],
+        # Rules are saved together, so they share their dates: the first one's stand for all.
+        valid_from=first.valid_from if first else None,
+        valid_to=first.valid_to if first else None,
     )
 
 

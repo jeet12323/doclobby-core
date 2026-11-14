@@ -50,6 +50,7 @@ class EventType:
     HOST_UPSERTED = "host.upserted"
     APPOINTMENT_TYPE_UPSERTED = "appointment_type.upserted"
     AVAILABILITY_SAVED = "availability.saved"
+    HOST_TYPES_OFFERED = "host.types_offered"
     WHATSAPP_CONNECTED = "whatsapp.connected"
     API_KEY_CREATED = "api_key.created"
     API_KEY_REVOKED = "api_key.revoked"
