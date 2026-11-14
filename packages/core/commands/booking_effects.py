@@ -15,6 +15,7 @@ from sqlalchemy import Row, func, update
 from packages.contracts.events import (
     CalendarEventPayload,
     Destination,
+    HoursSyncPayload,
     ReminderKey,
     ReminderPayload,
 )
@@ -33,6 +34,16 @@ def sync_calendar(ctx: CommandContext, row: Row[Any], event_id: uuid.UUID) -> No
         CalendarEventPayload(booking_id=row.id),
         event_id=event_id,
         entity_id=row.id,
+    )
+
+
+def sync_hours(ctx: CommandContext, host_id: uuid.UUID, event_id: uuid.UUID) -> None:
+    """Rewrite the doctor's open hours in Google; the handler reads the hours as they are then."""
+    ctx.enqueue(
+        Destination.GCAL_SYNC_HOURS,
+        HoursSyncPayload(host_id=host_id),
+        event_id=event_id,
+        entity_id=host_id,
     )
 
 

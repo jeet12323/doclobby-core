@@ -31,6 +31,7 @@ from packages.contracts.commands import CountResult
 from packages.contracts.errors import ErrorCode
 from packages.contracts.events import CalendarEventPayload, Destination, EventType
 from packages.core.bus import CommandBus, CommandContext, CommandError
+from packages.core.commands import booking_effects
 from packages.db.schema import booking, busy_interval, calendar_connection, client, host, item
 
 # Google's names for the two calendar scopes Doclobby asks for (packages/gcal/port.py, which
@@ -118,6 +119,7 @@ def calendar_connect_complete(
             event_id=event_id,
             entity_id=row.id,
         )
+    booking_effects.sync_hours(ctx, inp.host_id, event_id)  # and the green open hours
     return CalendarConnectResult(connection_id=connection_id)
 
 

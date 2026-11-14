@@ -67,6 +67,9 @@ class Destination:
     # Reconciles the booking's current state into Google (create, update, or delete), so
     # retries and out-of-order delivery converge on the same result.
     GCAL_SYNC_BOOKING = "gcal.sync_booking"
+    # Rewrites one doctor's open hours as green recurring "Open for booking" events in their
+    # Doclobby calendar, set to Free so Google never counts them as busy. `entity_id` is the host.
+    GCAL_SYNC_HOURS = "gcal.sync_hours"
     WHATSAPP_SEND = "whatsapp.send"
     WHATSAPP_REMINDER = "whatsapp.reminder"
     # Runs one agent turn for a conversation (decision 0002). The worker runs at most one
@@ -83,6 +86,10 @@ class _Payload(BaseModel):
 
 class CalendarEventPayload(_Payload):
     booking_id: UUID
+
+
+class HoursSyncPayload(_Payload):
+    host_id: UUID
 
 
 class WhatsAppSendPayload(_Payload):

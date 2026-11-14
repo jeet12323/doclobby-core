@@ -54,6 +54,7 @@ from packages.contracts.setup import (
 )
 from packages.core.api_keys import hash_key, new_key
 from packages.core.bus import CommandBus, CommandContext, CommandError
+from packages.core.commands import booking_effects
 from packages.core.commands.invites import invite_create
 from packages.db.schema import (
     appointment_service,
@@ -416,12 +417,13 @@ def availability_save(ctx: CommandContext, inp: AvailabilitySave) -> Availabilit
                 for rule in inp.rules
             ],
         )
-    ctx.emit(
+    event_id = ctx.emit(
         EventType.AVAILABILITY_SAVED,
         "host",
         inp.host_id,
         after={"rule_count": len(inp.rules)},
     )
+    booking_effects.sync_hours(ctx, inp.host_id, event_id)  # green open hours in Google
     return AvailabilitySaveResult(host_id=inp.host_id, rule_count=len(inp.rules))
 
 
