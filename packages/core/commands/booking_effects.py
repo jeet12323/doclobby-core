@@ -79,6 +79,20 @@ def schedule_reminders(
         )
 
 
+def confirm_now(ctx: CommandContext, row: Row[Any], event_id: uuid.UUID) -> None:
+    """An approved request: the confirmation goes out now, by template, inside the 24-hour
+    window as a session message, or else as a desk call (the reminder handler decides)."""
+    ctx.enqueue(
+        Destination.WHATSAPP_REMINDER,
+        ReminderPayload(
+            booking_id=row.id, template_key="appointment_confirmation", starts_at=row.starts_at
+        ),
+        event_id=event_id,
+        entity_id=row.id,
+        dedupe_key=f"approved:{row.id}:{row.starts_at.isoformat()}",
+    )
+
+
 def cancel_reminders(ctx: CommandContext, booking_id: uuid.UUID) -> None:
     ctx.conn.execute(
         update(outbox)

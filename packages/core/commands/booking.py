@@ -18,9 +18,11 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import Row, func, select, update
 
 from packages.contracts.commands import (
+    BookingApprove,
     BookingCancel,
     BookingConfirm,
     BookingCreate,
+    BookingDecline,
     BookingReschedule,
     BookingResult,
     BookingStatus,
@@ -32,12 +34,21 @@ from packages.contracts.commands import (
 )
 from packages.contracts.errors import ErrorCode
 from packages.contracts.events import EventType
-from packages.core.availability import is_bookable, load_availability
+from packages.core.availability import is_bookable, load_availability, needs_approval
 from packages.core.bus import CommandBus, CommandContext, CommandError
 from packages.core.commands import booking_effects as effects
-from packages.db.schema import appointment_service, appointment_type, booking, client, host, org
+from packages.db.schema import (
+    appointment_service,
+    appointment_type,
+    booking,
+    client,
+    host,
+    item,
+    org,
+)
 
 HOLD_MINUTES = 10
+REQUEST_MINUTES = 120  # J9: an unanswered request lapses after this, never past the visit
 AGENT_LEAD = timedelta(minutes=30)
 
 _LIVE: tuple[BookingStatus, ...] = ("booked", "confirmed")
@@ -51,6 +62,8 @@ def register(bus: CommandBus) -> None:
     bus.register("booking.confirm", booking_confirm)
     bus.register("booking.cancel", booking_cancel)
     bus.register("booking.reschedule", booking_reschedule)
+    bus.register("booking.approve", booking_approve)
+    bus.register("booking.decline", booking_decline)
 
 
 # --- Holds ---------------------------------------------------------------------------------
@@ -134,7 +147,22 @@ def slot_expire_holds(ctx: CommandContext, inp: SlotExpireHolds) -> CountResult:
     ).all()
     for row in expired:
         ctx.emit(EventType.SLOT_EXPIRED, "booking", row.id, before={"status": "held"})
-    return CountResult(count=len(expired))
+    lapsed = ctx.conn.execute(
+        update(booking)
+        .where(
+            booking.c.org_id == ctx.org_id,
+            booking.c.status == "requested",
+            booking.c.request_expires_at <= _now(ctx),
+        )
+        .values(status="expired", version=booking.c.version + 1, updated_at=func.now())
+        .returning(booking.c.id, booking.c.client_id)
+    ).all()
+    for row in lapsed:
+        ctx.emit(
+            EventType.BOOKING_REQUEST_LAPSED, "booking", row.id, before={"status": "requested"}
+        )
+        _answer_request_items(ctx, row.id, follow_up="request_lapsed", client_id=row.client_id)
+    return CountResult(count=len(expired) + len(lapsed))
 
 
 # --- Bookings ------------------------------------------------------------------------------
@@ -146,6 +174,8 @@ def booking_create(ctx: CommandContext, inp: BookingCreate) -> BookingResult:
         raise CommandError(ErrorCode.INVALID_STATE, f"Not a hold: {hold.status}")
     if hold.hold_expires_at <= _now(ctx):
         raise CommandError(ErrorCode.HOLD_EXPIRED, "The hold has expired")
+    if _needs_approval(ctx, hold):
+        return _request(ctx, hold)
     created = _set(ctx, hold, status="booked", hold_expires_at=None, calendar_sync_status="pending")
     event_id = ctx.emit(
         EventType.BOOKING_CREATED,
@@ -178,8 +208,10 @@ def booking_confirm(ctx: CommandContext, inp: BookingConfirm) -> BookingResult:
 
 def booking_cancel(ctx: CommandContext, inp: BookingCancel) -> BookingResult:
     current = _own_booking(ctx, inp.booking_id, expected_version=inp.expected_version)
-    if current.status not in _LIVE:
+    if current.status not in (*_LIVE, "requested"):
         raise CommandError(ErrorCode.INVALID_STATE, f"Cannot cancel a {current.status} booking")
+    if current.status == "requested":
+        _answer_request_items(ctx, current.id)
     cancelled = _set(
         ctx,
         current,
@@ -242,6 +274,149 @@ def booking_reschedule(ctx: CommandContext, inp: BookingReschedule) -> BookingRe
     effects.sync_calendar(ctx, moved, event_id)
     effects.schedule_reminders(ctx, moved, event_id, _org(ctx), _now(ctx))
     return _result(moved)
+
+
+# --- Requests (J9) --------------------------------------------------------------------------
+
+
+def booking_approve(ctx: CommandContext, inp: BookingApprove) -> BookingResult:
+    """Yes to a request: it becomes `booked`, takes its slot, goes to Google, and the patient
+    gets the confirmation. If another booking took the slot first, the exclusion constraint
+    refuses this one (SLOT_TAKEN) and the request stays as it was."""
+    current = _own_request(ctx, inp.booking_id, inp.expected_version)
+    if current.request_expires_at <= _now(ctx):
+        raise CommandError(ErrorCode.INVALID_STATE, "This request has lapsed")
+    approved = _set(
+        ctx, current, status="booked", request_expires_at=None, calendar_sync_status="pending"
+    )  # the exclusion constraint raises here if the time is taken: SLOT_TAKEN
+    event_id = ctx.emit(
+        EventType.BOOKING_APPROVED,
+        "booking",
+        current.id,
+        before={"status": "requested"},
+        after={"status": "booked", "starts_at": current.starts_at},
+    )
+    _answer_request_items(ctx, current.id)
+    effects.sync_calendar(ctx, approved, event_id)
+    effects.schedule_reminders(ctx, approved, event_id, _org(ctx), _now(ctx))
+    effects.confirm_now(ctx, approved, event_id)
+    return _result(approved)
+
+
+def booking_decline(ctx: CommandContext, inp: BookingDecline) -> BookingResult:
+    """No to a request. The desk gets a task to tell the patient and offer other times."""
+    current = _own_request(ctx, inp.booking_id, inp.expected_version)
+    declined = _set(ctx, current, status="declined", request_expires_at=None)
+    ctx.emit(
+        EventType.BOOKING_DECLINED,
+        "booking",
+        current.id,
+        before={"status": "requested"},
+        after={"status": "declined", "has_reason": bool(inp.reason)},
+    )
+    _answer_request_items(
+        ctx, current.id, follow_up="request_declined", client_id=current.client_id
+    )
+    return _result(declined)
+
+
+def _needs_approval(ctx: CommandContext, hold: Row[Any]) -> bool:
+    availability = load_availability(
+        ctx.conn, ctx.org_id, hold.host_id, hold.starts_at, hold.ends_at
+    )
+    tz = ZoneInfo(_org(ctx).timezone)
+    return needs_approval(availability, hold.appointment_type_id, hold.starts_at, hold.ends_at, tz)
+
+
+def _request(ctx: CommandContext, hold: Row[Any]) -> BookingResult:
+    """The hold becomes a request. It stops holding the slot, so others may ask too."""
+    now = _now(ctx)
+    wait = timedelta(minutes=_setting(_org(ctx), "request_minutes", REQUEST_MINUTES))
+    expires_at = min(now + wait, hold.starts_at - timedelta(hours=1))
+    if expires_at <= now:  # a visit within the hour: the request may wait until it starts
+        expires_at = hold.starts_at
+    requested = _set(
+        ctx,
+        hold,
+        status="requested",
+        hold_expires_at=None,
+        request_expires_at=expires_at,
+        calendar_sync_status="not_required",
+    )
+    ctx.emit(
+        EventType.BOOKING_REQUESTED,
+        "booking",
+        hold.id,
+        before={"status": "held"},
+        after={"status": "requested", "starts_at": hold.starts_at, "expires_at": expires_at},
+    )
+    _open_item(ctx, hold.id, hold.client_id, "approval", "approval_request")
+    return _result(requested)
+
+
+def _own_request(
+    ctx: CommandContext, booking_id: uuid.UUID, expected_version: int | None
+) -> Row[Any]:
+    """A request in this org; a doctor may answer only their own."""
+    current = _own_booking(ctx, booking_id, expected_version=expected_version)
+    if current.status != "requested":
+        raise CommandError(ErrorCode.INVALID_STATE, f"Not a request: {current.status}")
+    if ctx.actor.type == "host":
+        doctor = ctx.conn.execute(
+            select(host.c.user_id).where(host.c.org_id == ctx.org_id, host.c.id == current.host_id)
+        ).scalar_one_or_none()
+        if doctor != ctx.actor.id:
+            raise CommandError(ErrorCode.FORBIDDEN, "A doctor answers only their own requests")
+    return current
+
+
+def _open_item(
+    ctx: CommandContext, booking_id: uuid.UUID, client_id: uuid.UUID, kind: str, reason: str
+) -> None:
+    contact_id = ctx.conn.execute(
+        select(client.c.contact_id).where(client.c.id == client_id)
+    ).scalar_one()
+    item_id = uuid.uuid4()
+    ctx.conn.execute(
+        item.insert().values(
+            id=item_id,
+            org_id=ctx.org_id,
+            type=kind,
+            priority="normal",
+            reason=reason,
+            contact_id=contact_id,
+            booking_id=booking_id,
+        )
+    )
+    ctx.emit(
+        EventType.ITEM_CREATED,
+        "item",
+        item_id,
+        after={"type": kind, "reason": reason, "booking_id": booking_id},
+    )
+
+
+def _answer_request_items(
+    ctx: CommandContext,
+    booking_id: uuid.UUID,
+    *,
+    follow_up: str | None = None,
+    client_id: uuid.UUID | None = None,
+) -> None:
+    """The request is answered: its desk item is done. A no or a lapse opens a task to tell
+    the patient, since the desk chooses what to offer them next."""
+    ctx.conn.execute(
+        update(item)
+        .where(
+            item.c.org_id == ctx.org_id,
+            item.c.booking_id == booking_id,
+            item.c.reason == "approval_request",
+            item.c.status.in_(("open", "claimed")),
+        )
+        .values(status="done")
+    )
+    if follow_up is not None and client_id is not None:
+        _open_item(ctx, booking_id, client_id, "task", follow_up)
 
 
 # --- Helpers -------------------------------------------------------------------------------

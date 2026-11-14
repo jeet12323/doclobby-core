@@ -79,12 +79,18 @@ def host_calendar(
                     appointment_type_ids=rule.appointment_type_ids,
                     rule_id=rule.rule_id,
                     series_id=rule.series_id,
+                    needs_approval=rule.needs_approval,
                 )
                 hours.extend(_cut(block, closed))
         day += timedelta(days=1)
     for e in exceptions:
         if e.kind == "extra":
-            block = HoursBlock(starts_at=e.starts_at, ends_at=e.ends_at, exception_id=e.id)
+            block = HoursBlock(
+                starts_at=e.starts_at,
+                ends_at=e.ends_at,
+                exception_id=e.id,
+                needs_approval=e.needs_approval,
+            )
             hours.extend(_cut(block, closed))
     hours.sort(key=lambda b: b.starts_at)
 
@@ -145,6 +151,7 @@ def host_calendar(
                 ends_at=e.ends_at,
                 kind=KIND[e.kind],
                 reason=e.reason,
+                needs_approval=e.needs_approval,
             )
             for e in exceptions
         ],
@@ -176,6 +183,7 @@ def _rule(row: Row[Any]) -> HoursRule:
         # A rule saved without a start date counts from the day it was saved.
         valid_from=row.valid_from or row.created_at.date(),
         valid_to=row.valid_to,
+        needs_approval=row.needs_approval,
     )
 
 

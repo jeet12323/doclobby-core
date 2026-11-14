@@ -410,6 +410,7 @@ def availability_save(ctx: CommandContext, inp: AvailabilitySave) -> Availabilit
                     "start_time": rule.start_time,
                     "end_time": rule.end_time,
                     "appointment_type_ids": list(rule.appointment_type_ids),
+                    "needs_approval": rule.needs_approval,
                     "valid_from": rule.valid_from,
                     "valid_to": rule.valid_to,
                     "created_at": now,

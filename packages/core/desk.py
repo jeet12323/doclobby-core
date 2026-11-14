@@ -61,7 +61,16 @@ from packages.db.schema import (
 )
 
 # Visits that still hold their slot, and so belong on the board.
-ON_THE_BOARD = ("held", "booked", "confirmed", "arrived", "in_consult", "completed", "no_show")
+ON_THE_BOARD = (
+    "held",
+    "requested",
+    "booked",
+    "confirmed",
+    "arrived",
+    "in_consult",
+    "completed",
+    "no_show",
+)
 
 
 def me(conn: Connection, org_id: uuid.UUID, user_id: uuid.UUID) -> Me:
@@ -229,6 +238,7 @@ def booking_query(org_id: uuid.UUID) -> Select[tuple[object, ...]]:
             booking.c.arrived_at,
             booking.c.started_at,
             booking.c.hold_expires_at,
+            booking.c.request_expires_at,
             booking.c.cancelled_at,
             client.c.full_name.label("client_name"),
             contact.c.phone_e164,
@@ -265,6 +275,7 @@ def day_booking(row: Any) -> DayBooking:
         arrived_at=row.arrived_at,
         started_at=row.started_at,
         hold_expires_at=row.hold_expires_at,
+        request_expires_at=row.request_expires_at,
         cancelled_at=row.cancelled_at,
     )
 
@@ -453,6 +464,7 @@ def weekly_hours(conn: Connection, org_id: uuid.UUID, host_id: uuid.UUID) -> Wee
                 start_time=r.start_time,
                 end_time=r.end_time,
                 appointment_type_ids=list(r.appointment_type_ids),
+                needs_approval=r.needs_approval,
             )
             for r in rules
         ],

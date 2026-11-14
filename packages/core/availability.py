@@ -23,6 +23,7 @@ class Rule:
     appointment_type_ids: frozenset[uuid.UUID]  # empty = every type
     valid_from: date | None
     valid_to: date | None
+    needs_approval: bool = False  # J9
 
     def allows(self, day: date, appointment_type_id: uuid.UUID) -> bool:
         return (
@@ -37,6 +38,7 @@ class Rule:
 class Interval:
     starts_at: datetime
     ends_at: datetime
+    needs_approval: bool = False  # J9: extra time only
 
     def overlaps(self, starts_at: datetime, ends_at: datetime) -> bool:
         return self.starts_at < ends_at and starts_at < self.ends_at
@@ -79,6 +81,32 @@ def is_bookable(
     return False
 
 
+def needs_approval(
+    availability: HostAvailability,
+    appointment_type_id: uuid.UUID,
+    starts_at: datetime,
+    ends_at: datetime,
+    timezone: ZoneInfo,
+) -> bool:
+    """True if the hours this bookable time sits in wait for the doctor or the desk (J9).
+
+    Extra time decides when it covers the time; otherwise the weekly session does.
+    """
+    for extra in availability.extra:
+        if extra.covers(starts_at, ends_at):
+            return extra.needs_approval
+    local_start, local_end = starts_at.astimezone(timezone), ends_at.astimezone(timezone)
+    day = local_start.date()
+    for rule in availability.rules:
+        if not rule.allows(day, appointment_type_id):
+            continue
+        window_start = datetime.combine(day, rule.start, timezone)
+        window_end = datetime.combine(day, rule.end, timezone)
+        if window_start <= local_start and local_end <= window_end:
+            return rule.needs_approval
+    return False
+
+
 def load_availability(
     conn: Connection,
     org_id: uuid.UUID,
@@ -97,6 +125,7 @@ def load_availability(
             frozenset(r.appointment_type_ids or ()),
             r.valid_from,
             r.valid_to,
+            r.needs_approval,
         )
         for r in conn.execute(
             select(availability_rule).where(
@@ -124,7 +153,11 @@ def load_availability(
     ).all()
     return HostAvailability(
         rules=rules,
-        extra=[Interval(e.starts_at, e.ends_at) for e in exceptions if e.kind == "extra"],
+        extra=[
+            Interval(e.starts_at, e.ends_at, e.needs_approval)
+            for e in exceptions
+            if e.kind == "extra"
+        ],
         blocked=[Interval(e.starts_at, e.ends_at) for e in exceptions if e.kind == "blocked"],
         busy=[Interval(b.starts_at, b.ends_at) for b in busy],
     )
