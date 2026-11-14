@@ -93,6 +93,52 @@ appointment_type = Table(
     _ts("created_at", nullable=False),
 )
 
+# --- Signing in (0007) --------------------------------------------------------------------
+
+invite = Table(
+    "invite",
+    metadata,
+    _uuid("id", primary_key=True),
+    _org(),
+    Column("email", Text, nullable=False),
+    Column("display_name", Text, nullable=False),
+    Column("role", Text, nullable=False),
+    Column("sees_patients", Boolean, nullable=False),
+    Column("token_hash", Text, nullable=False, unique=True),
+    _uuid("invited_by", ForeignKey("user_account.id")),
+    _ts("expires_at", nullable=False),
+    _ts("accepted_at"),
+    _uuid("accepted_user_id", ForeignKey("user_account.id")),
+    _ts("created_at", nullable=False),
+)
+
+# No org_id: a code is checked before anyone is signed in (0007). Not a tenant table.
+auth_code = Table(
+    "auth_code",
+    metadata,
+    _uuid("id", primary_key=True),
+    Column("email", Text, nullable=False),
+    Column("code_hash", Text, nullable=False),
+    _ts("expires_at", nullable=False),
+    Column("attempts", SmallInteger, nullable=False),
+    _ts("used_at"),
+    _ts("created_at", nullable=False),
+)
+
+staff_session = Table(
+    "staff_session",
+    metadata,
+    _uuid("id", primary_key=True),
+    _org(),
+    _uuid("user_id", ForeignKey("user_account.id"), nullable=False),
+    Column("token_hash", Text, nullable=False, unique=True),
+    _ts("expires_at", nullable=False),
+    _ts("revoked_at"),
+    _ts("last_seen_at"),
+    _ts("created_at", nullable=False),
+)
+
+
 # 0006: which visit types a doctor offers. No row for a doctor means every type.
 host_appointment_type = Table(
     "host_appointment_type",
@@ -393,6 +439,8 @@ patient_profile = Table(
 
 # Tables with org_id and row-level security. whatsapp_number has org_id but no RLS: the
 # webhook reads it before any org is set (decision 0005, the one exception to rule 8).
+# `whatsapp_number` and `auth_code` are the two exceptions to rule 8: both are read before
+# the request knows which clinic it is for (decisions 0005 and migration 0007).
 TENANT_TABLES: tuple[str, ...] = tuple(
-    t.name for t in metadata.sorted_tables if t.name not in {"org", "whatsapp_number"}
+    t.name for t in metadata.sorted_tables if t.name not in {"org", "whatsapp_number", "auth_code"}
 )
