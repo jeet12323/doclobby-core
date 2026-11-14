@@ -1,13 +1,13 @@
 """Signing in and invites (task J2): how a person at the clinic gets into the desk web app.
 
-Staff sign in with an emailed one-time code or with Google, and the API replies with an
-HttpOnly session cookie. The web app never sees a token, so there is nothing for it to leak.
+Staff sign in with an emailed one-time code, and the API replies with an HttpOnly session
+cookie. The web app never sees a token, so there is nothing for it to leak. There is no Google
+sign-in: it was dropped on 14 Nov 2026, because the email code already does the job.
 
 Routes (bodies and replies are the models here):
     GET  /v1/invites/{token}   -> InviteInfo
     POST /v1/auth/code         <- AuthCodeRequest
     POST /v1/auth/verify       <- AuthVerify          -> Me
-    GET  /v1/auth/google/start?invite=                -> redirect to Google
     POST /v1/auth/sign-out
 
 Rule 13: a code, an invite token and an email address never reach the logs. A wrong code
@@ -71,7 +71,7 @@ class InviteResend(Model):
 
 
 class InviteAccept(Model):
-    """Runs after the email or Google check passes, inside the sign-in route.
+    """Runs after the email code check passes, inside the sign-in route.
 
     The token alone is never enough: the signed-in email must match the invited one, so a
     forwarded invite link cannot be used by someone else.

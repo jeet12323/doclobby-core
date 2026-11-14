@@ -119,7 +119,7 @@ def invite_accept(ctx: CommandContext, inp: InviteAccept) -> InviteAcceptResult:
     """Turn an accepted invite into a person who can sign in.
 
     The signed-in address must match the invited one, so a forwarded link is worthless. The
-    sign-in route runs this after the email or Google check passes; nobody else may.
+    sign-in route runs this after the email code check passes; nobody else may.
     """
     row = ctx.conn.execute(
         select(invite)
