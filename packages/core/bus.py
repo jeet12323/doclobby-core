@@ -133,11 +133,17 @@ class CommandContext:
 Handler = Callable[[CommandContext, Any], Model]
 
 
+# The only actors that may name the org a command runs in, instead of taking it from their
+# session: MedCareCrew staff, for the clinics they look after. Never an agent (rule 14).
+_ORG_NAMING_ACTORS = frozenset({"admin"})
+
+
 @dataclass(frozen=True)
 class _Registration:
     contract: CommandContract
     handler: Handler
     creates_org: bool
+    org_from_input: bool = False
 
 
 class CommandBus:
@@ -146,19 +152,35 @@ class CommandBus:
         self._contracts = contracts
         self._handlers: dict[str, _Registration] = {}
 
-    def register(self, name: str, handler: Handler, *, creates_org: bool = False) -> None:
+    def register(
+        self,
+        name: str,
+        handler: Handler,
+        *,
+        creates_org: bool = False,
+        org_from_input: bool = False,
+    ) -> None:
+        """`org_from_input`: run in the input's `org_id`, not the caller's. Admin-only commands."""
         contract = self._contracts.get(name)
         if contract is None:
             raise ValueError(f"No contract for command {name!r}; add it to contracts first")
         if name in self._handlers:
             raise ValueError(f"Command {name!r} already has a handler")
-        self._handlers[name] = _Registration(contract, handler, creates_org)
+        if org_from_input and (
+            creates_org
+            or not contract.allowed <= _ORG_NAMING_ACTORS
+            or "org_id" not in contract.input.model_fields
+        ):
+            raise ValueError(f"{name!r} may not take its org from its input")
+        self._handlers[name] = _Registration(contract, handler, creates_org, org_from_input)
 
-    def handles(self, name: str, *, creates_org: bool = False) -> Callable[[Handler], Handler]:
+    def handles(
+        self, name: str, *, creates_org: bool = False, org_from_input: bool = False
+    ) -> Callable[[Handler], Handler]:
         """Decorator form of `register`."""
 
         def wrap(handler: Handler) -> Handler:
-            self.register(name, handler, creates_org=creates_org)
+            self.register(name, handler, creates_org=creates_org, org_from_input=org_from_input)
             return handler
 
         return wrap
@@ -181,7 +203,7 @@ class CommandBus:
             raise CommandError(ErrorCode.VALIDATION_ERROR, "Idempotency key is required")
 
         command_input = _validate(contract, payload)
-        org_id = _org_for(actor, name, idempotency_key, registration.creates_org)
+        org_id = _org_for(actor, name, idempotency_key, registration, command_input)
         request_hash = _request_hash(name, command_input)
 
         for attempt in range(1, _MAX_ATTEMPTS + 1):
@@ -262,13 +284,34 @@ def _validate(contract: CommandContract, payload: Mapping[str, Any] | BaseModel)
         # include_input=False keeps names, phone numbers, and message text out of errors.
         errors = exc.errors(include_input=False, include_url=False, include_context=False)
         raise CommandError(
-            ErrorCode.VALIDATION_ERROR, "Invalid command input", {"errors": errors}
+            ErrorCode.VALIDATION_ERROR,
+            f"Invalid command input: {_first_problem(errors)}",
+            {"errors": errors},
         ) from exc
 
 
-def _org_for(actor: Actor, name: str, idempotency_key: str, creates_org: bool) -> uuid.UUID:
-    if creates_org:
+def _first_problem(errors: list[Any]) -> str:
+    """The first error, said plainly: where it is and what is wrong, never the value sent."""
+    first = errors[0]
+    problem = str(first.get("msg", "")).removeprefix("Value error, ")
+    where = ".".join(str(part) for part in first.get("loc", ()))
+    return f"{where}: {problem}" if where else problem
+
+
+def _org_for(
+    actor: Actor,
+    name: str,
+    idempotency_key: str,
+    registration: _Registration,
+    command_input: Model,
+) -> uuid.UUID:
+    if registration.creates_org:
         return uuid.uuid5(_ORG_NAMESPACE, f"{name}:{idempotency_key}")
+    if registration.org_from_input:
+        # Checked at registration: only admin-only commands get here, and the contract already
+        # refused anyone else. The handler checks the org exists.
+        named: uuid.UUID = getattr(command_input, "org_id")  # noqa: B009
+        return named
     if actor.org_id is None:
         raise CommandError(ErrorCode.FORBIDDEN, f"{name} needs an org")
     return actor.org_id

@@ -201,7 +201,7 @@ def item_unclaim(ctx: CommandContext, inp: ItemUnclaim) -> ItemResult:
         return ItemResult(item_id=current.id, created=False)
     if current.status not in ("open", "claimed"):
         raise CommandError(ErrorCode.INVALID_STATE, f"That item is {current.status}")
-    if current.assignee_user_id != ctx.actor.id and ctx.actor.type != "owner":
+    if current.assignee_user_id != ctx.actor.id and ctx.actor.type not in ("owner", "admin"):
         raise CommandError(ErrorCode.FORBIDDEN, "That is not yours to put back")
     ctx.conn.execute(
         update(item).where(item.c.id == current.id).values(status="open", assignee_user_id=None)

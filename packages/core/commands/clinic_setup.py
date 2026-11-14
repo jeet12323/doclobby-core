@@ -25,6 +25,7 @@ from typing import Any
 
 from sqlalchemy import Connection, delete, func, insert, select, update
 
+from packages.contracts.auth import InviteCreate, InviteResult
 from packages.contracts.errors import ErrorCode
 from packages.contracts.events import EventType
 from packages.contracts.setup import (
@@ -32,6 +33,11 @@ from packages.contracts.setup import (
     AppointmentTypeUpsert,
     AvailabilitySave,
     AvailabilitySaveResult,
+    ClinicOnboard,
+    ClinicOnboardResult,
+    ClinicPerson,
+    ClinicReinvite,
+    ClinicReinviteResult,
     HostResult,
     HostUpsert,
     OrgCreate,
@@ -43,16 +49,81 @@ from packages.contracts.setup import (
 )
 from packages.core.api_keys import hash_key, new_key
 from packages.core.bus import CommandBus, CommandContext, CommandError
+from packages.core.commands.invites import invite_create
 from packages.db.schema import appointment_type, availability_rule, host, org, user_account
 
 
 def register(bus: CommandBus) -> None:
+    bus.register("clinic.onboard", clinic_onboard, creates_org=True)
+    bus.register("clinic.reinvite", clinic_reinvite, org_from_input=True)
     bus.register("org.create", org_create, creates_org=True)
     bus.register("org.update_profile", org_update_profile)
     bus.register("user.create", user_create)
     bus.register("host.upsert", host_upsert)
     bus.register("appointment_type.upsert", appointment_type_upsert)
     bus.register("availability.save", availability_save)
+
+
+def clinic_onboard(ctx: CommandContext, inp: ClinicOnboard) -> ClinicOnboardResult:
+    """A MedCareCrew admin starts a clinic and invites its people, in one transaction.
+
+    The org id comes from the bus (`creates_org`), so the admin's own org is never touched and
+    the admin is never added to the clinic. Each invite is the same row `invite.create` makes,
+    with `invited_by` naming the admin. If any one fails, there is no clinic and no invite. A
+    retried key finds the clinic already there and refuses, as `org.create` does, because the
+    reply holds invite tokens and is never kept.
+    """
+    existing = ctx.conn.execute(select(org.c.id).where(org.c.id == ctx.org_id)).first()
+    if existing is not None:
+        raise CommandError(ErrorCode.INVALID_STATE, "That clinic already exists")
+
+    settings = {**inp.settings, **({"city": inp.city.strip()} if inp.city.strip() else {})}
+    ctx.conn.execute(
+        insert(org).values(
+            id=ctx.org_id,
+            name=inp.name,
+            timezone=inp.timezone,
+            locale=inp.locale,
+            settings=settings,
+            created_at=func.now(),
+        )
+    )
+    ctx.emit(
+        EventType.ORG_CREATED,
+        "org",
+        ctx.org_id,
+        after={"name": inp.name, "timezone": inp.timezone, "onboarded_by": str(ctx.actor.id)},
+    )
+    invites = [_invite(ctx, person) for person in inp.people]
+    return ClinicOnboardResult(org_id=ctx.org_id, invites=invites, invites_sent=len(invites))
+
+
+def clinic_reinvite(ctx: CommandContext, inp: ClinicReinvite) -> ClinicReinviteResult:
+    """One more invite into a clinic, or the same person's invite again with a fresh link.
+
+    The bus runs this in `inp.org_id` (`org_from_input`), which only an admin may do. It is for
+    clinics: MedCareCrew's own team is invited with `invite.create`, like any clinic's.
+    """
+    if ctx.org_id == ctx.actor.org_id:
+        raise CommandError(ErrorCode.INVALID_STATE, "Invite your own team with invite.create")
+    found = ctx.conn.execute(select(org.c.id).where(org.c.id == ctx.org_id)).first()
+    if found is None:
+        raise CommandError(ErrorCode.NOT_FOUND, "No such clinic")
+    invited = _invite(ctx, inp.person)
+    return ClinicReinviteResult(org_id=ctx.org_id, **invited.model_dump())
+
+
+def _invite(ctx: CommandContext, person: ClinicPerson) -> InviteResult:
+    """The same invite `invite.create` makes. A doctor always gets a host row."""
+    return invite_create(
+        ctx,
+        InviteCreate(
+            email=person.email,
+            display_name=person.name,
+            role=person.role,
+            sees_patients=person.sees_patients or person.role == "host",
+        ),
+    )
 
 
 def org_create(ctx: CommandContext, inp: OrgCreate) -> OrgCreateResult:
