@@ -178,6 +178,7 @@ availability_rule = Table(
     Column("start_time", Time, nullable=False),
     Column("end_time", Time, nullable=False),
     Column("appointment_type_ids", ARRAY(UUID(as_uuid=True)), nullable=False),
+    Column("needs_approval", Boolean, nullable=False, server_default="false"),  # 0011
     Column("valid_from", Date),
     Column("valid_to", Date),
     _ts("created_at", nullable=False),
@@ -193,6 +194,7 @@ availability_exception = Table(
     _ts("ends_at", nullable=False),
     Column("kind", Text, nullable=False),
     Column("reason", Text),
+    Column("needs_approval", Boolean, nullable=False, server_default="false"),  # 0011
     _ts("created_at", nullable=False),
 )
 
@@ -234,6 +236,7 @@ booking = Table(
     Column("status", Text, nullable=False),
     Column("source", Text, nullable=False),
     _ts("hold_expires_at"),
+    _ts("request_expires_at"),  # 0011: when an unanswered request lapses
     Column("is_overbook", Boolean, nullable=False),
     _uuid("overbook_approved_by"),
     _ts("arrived_at"),

@@ -25,6 +25,7 @@ class AvailabilityRule(Model):
     start_time: time
     end_time: time
     appointment_type_ids: list[UUID] = []
+    needs_approval: bool = False  # J9: bookings in these hours wait for an answer
 
 
 class WeeklyHours(Model):
@@ -51,6 +52,7 @@ class HoursException(Model):
     kind: ExceptionKind
     appointment_type_ids: list[UUID] = []
     reason: str | None = None
+    needs_approval: bool = False  # J9: for open time only
 
 
 class HoursBlock(Model):
@@ -62,6 +64,7 @@ class HoursBlock(Model):
     rule_id: UUID | None = None
     series_id: UUID | None = None
     exception_id: UUID | None = None  # set when this block comes from extra time
+    needs_approval: bool = False  # J9
 
 
 class BusyInterval(Model):

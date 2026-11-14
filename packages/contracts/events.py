@@ -51,6 +51,11 @@ class EventType:
     APPOINTMENT_TYPE_UPSERTED = "appointment_type.upserted"
     AVAILABILITY_SAVED = "availability.saved"
     HOST_TYPES_OFFERED = "host.types_offered"
+    # J9: booking requests in hours that need approval
+    BOOKING_REQUESTED = "booking.requested"
+    BOOKING_APPROVED = "booking.approved"
+    BOOKING_DECLINED = "booking.declined"
+    BOOKING_REQUEST_LAPSED = "booking.request_lapsed"
     SETUP_COMPLETED = "setup.completed"
     WHATSAPP_CONNECTED = "whatsapp.connected"
     API_KEY_CREATED = "api_key.created"

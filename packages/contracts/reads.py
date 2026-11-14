@@ -90,6 +90,7 @@ class DayBooking(Model):
     arrived_at: datetime | None = None
     started_at: datetime | None = None
     hold_expires_at: datetime | None = None  # set while the slot is only held
+    request_expires_at: datetime | None = None  # J9: set while a request waits for an answer
     cancelled_at: datetime | None = None
 
 

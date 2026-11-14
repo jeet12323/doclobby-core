@@ -82,6 +82,7 @@ class AvailabilitySeriesSave(Model):
     interval_weeks: int = Field(default=1, ge=1, le=8, description="2 = every other week")
     valid_from: date
     valid_to: date | None = None
+    needs_approval: bool = False  # J9: bookings in these hours wait for an answer
 
 
 class AvailabilitySeriesResult(Model):
@@ -111,6 +112,7 @@ class AvailabilityExceptionAdd(Model):
     kind: ExceptionKind
     appointment_type_ids: list[UUID] = Field(default_factory=list, description="Empty = all")
     reason: str | None = Field(default=None, max_length=120)
+    needs_approval: bool = False  # J9: open time only; bookings in it wait for an answer
 
 
 class AvailabilityExceptionResult(Model):

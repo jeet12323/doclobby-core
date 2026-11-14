@@ -25,6 +25,7 @@ ActorType = Literal["owner", "host", "desk", "admin", "agent", "system"]
 Channel = Literal["desk", "whatsapp", "google_calendar", "system", "api"]
 BookingStatus = Literal[
     "held",
+    "requested",  # J9: asked for in hours that need approval; does not hold the slot
     "booked",
     "confirmed",
     "arrived",
@@ -34,6 +35,7 @@ BookingStatus = Literal[
     "no_show",
     "expired",
     "released",
+    "declined",  # J9: the doctor or the desk said no to a request
 ]
 ACTIVE_BOOKING_STATUSES: tuple[BookingStatus, ...] = (
     "held",
@@ -55,6 +57,10 @@ ItemReason = Literal[
     "error",
     "opted_out",
     "reminder_call",  # B3: a reminder that could not go out on WhatsApp; the desk calls
+    "approval_request",  # J9: a booking request waits for the doctor or the desk
+    "request_declined",  # J9: tell the patient, and offer other times
+    "request_lapsed",  # J9: nobody answered in time; tell the patient
+    "visit_in_closed_time",  # J8: closed time covers a booked visit; the desk decides
 ]
 # Where the desk answers. A patient who sent STOP, or who only ever telephoned, gets "phone".
 ReplyVia = Literal["whatsapp", "phone"]
@@ -117,6 +123,20 @@ class BookingCancel(Model):
     booking_id: UUID
     reason_code: CancelReason = "patient_request"
     expected_version: int | None = None
+
+
+class BookingApprove(Model):
+    """The doctor or the desk says yes to a request (J9). It becomes `booked` and takes the
+    slot; if another booking took it first, the answer is SLOT_TAKEN."""
+
+    booking_id: UUID
+    expected_version: int | None = None
+
+
+class BookingDecline(Model):
+    booking_id: UUID
+    expected_version: int | None = None
+    reason: str | None = Field(default=None, max_length=200)  # for staff; never sent as is
 
 
 class BookingReschedule(Model):

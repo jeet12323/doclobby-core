@@ -38,9 +38,11 @@ from packages.contracts.commands import (
     ApiKeyCreateResult,
     ApiKeyResult,
     ApiKeyRevoke,
+    BookingApprove,
     BookingCancel,
     BookingConfirm,
     BookingCreate,
+    BookingDecline,
     BookingReschedule,
     BookingResult,
     ClientRegister,
@@ -147,6 +149,8 @@ COMMANDS: dict[str, CommandContract] = {
     "booking.cancel": _c(
         BookingCancel, BookingResult, STAFF | {"host", "agent"}, "Cancel a booking"
     ),
+    "booking.approve": _c(BookingApprove, BookingResult, WITH_HOST, "Say yes to a request"),
+    "booking.decline": _c(BookingDecline, BookingResult, WITH_HOST, "Say no to a request"),
     "booking.reschedule": _c(
         BookingReschedule, BookingResult, STAFF | {"agent"}, "Move a booking to a held slot"
     ),

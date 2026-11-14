@@ -181,6 +181,8 @@ class AvailabilityRuleIn(Model):
     appointment_type_ids: list[UUID] = Field(default_factory=list, description="Empty = all types")
     valid_from: date | None = None
     valid_to: date | None = None
+    # J9: a booking in these hours waits for the doctor or the desk (status `requested`).
+    needs_approval: bool = False
 
 
 class AvailabilitySave(Model):
