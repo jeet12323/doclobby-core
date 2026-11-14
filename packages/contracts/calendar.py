@@ -39,6 +39,16 @@ class CalendarConnectResult(Model):
     connection_id: UUID
 
 
+class CalendarDisconnect(Model):
+    """The doctor stops Google sync. Visits stay booked; new ones are not sent to Google."""
+
+    host_id: UUID
+
+
+class CalendarDisconnectResult(Model):
+    host_id: UUID
+
+
 class BusyIntervalIn(Model):
     starts_at: AwareDatetime
     ends_at: AwareDatetime

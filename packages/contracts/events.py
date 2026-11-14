@@ -64,6 +64,7 @@ class EventType:
     # B3: a reminder went out as a template or session message, or became a desk call
     REMINDER_SENT = "reminder.sent"
     CALENDAR_CONNECTED = "calendar.connected"
+    CALENDAR_DISCONNECTED = "calendar.disconnected"
     CALENDAR_BUSY_SYNCED = "calendar.busy_synced"
     CALENDAR_BOOKING_SYNCED = "calendar.booking_synced"
 

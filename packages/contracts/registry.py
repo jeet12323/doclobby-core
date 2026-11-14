@@ -27,6 +27,8 @@ from packages.contracts.calendar import (
     AvailabilitySeriesSave,
     CalendarConnectComplete,
     CalendarConnectResult,
+    CalendarDisconnect,
+    CalendarDisconnectResult,
     CalendarRecordSync,
     CalendarRecordSyncResult,
     CalendarSyncBusy,
@@ -291,6 +293,9 @@ COMMANDS: dict[str, CommandContract] = {
         "Undo one-off time",
     ),
     # Google Calendar
+    "calendar.disconnect": _c(
+        CalendarDisconnect, CalendarDisconnectResult, WITH_HOST, "Stop Google sync"
+    ),
     "calendar.connect_complete": _c(
         CalendarConnectComplete,
         CalendarConnectResult,
