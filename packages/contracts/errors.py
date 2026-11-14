@@ -15,6 +15,9 @@ class ErrorCode(StrEnum):
     INVALID_STATE = "INVALID_STATE"
     VERSION_CONFLICT = "VERSION_CONFLICT"
     IDEMPOTENCY_MISMATCH = "IDEMPOTENCY_MISMATCH"
+    # More than 24 hours since the patient wrote, so free text is not allowed any more and
+    # only an approved template may go out (rule 10). The desk sees this one, not the patient.
+    WINDOW_CLOSED = "WINDOW_CLOSED"
 
 
 HTTP_STATUS: dict[ErrorCode, int] = {
@@ -29,4 +32,5 @@ HTTP_STATUS: dict[ErrorCode, int] = {
     ErrorCode.INVALID_STATE: 409,
     ErrorCode.VERSION_CONFLICT: 409,
     ErrorCode.IDEMPOTENCY_MISMATCH: 409,
+    ErrorCode.WINDOW_CLOSED: 409,
 }

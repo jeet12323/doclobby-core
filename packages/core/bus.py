@@ -20,8 +20,9 @@ from sqlalchemy import Connection, Engine, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 
-from packages.contracts.commands import COMMANDS, ActorType, Channel, CommandContract, Model
+from packages.contracts.commands import ActorType, Channel, Model
 from packages.contracts.errors import ErrorCode
+from packages.contracts.registry import COMMANDS, CommandContract
 from packages.db.schema import command_log, event, outbox
 
 log = logging.getLogger(__name__)
