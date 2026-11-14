@@ -16,6 +16,7 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
+from packages.contracts.events import ReminderKey
 from packages.contracts.messages import InboundKind, OutboundMessage
 
 ActorType = Literal["owner", "host", "desk", "agent", "system"]
@@ -51,6 +52,7 @@ ItemReason = Literal[
     "no_slots",
     "error",
     "opted_out",
+    "reminder_call",  # B3: a reminder that could not go out on WhatsApp; the desk calls
 ]
 # Where the desk answers. A patient who sent STOP, or who only ever telephoned, gets "phone".
 ReplyVia = Literal["whatsapp", "phone"]
@@ -186,6 +188,31 @@ class HandoffCreate(Model):
     conversation_id: UUID
     reason: HandoffReason
     urgent: bool = False
+
+
+# How a due reminder went out (B3): the approved template, a session message with buttons
+# inside the 24-hour window, a desk call item, or not at all.
+ReminderOutcome = Literal["template", "session", "desk_call", "skipped"]
+
+
+class ReminderSend(Model):
+    """One due reminder; the worker runs it for each `whatsapp.reminder` row. System only.
+
+    `starts_at` is the visit time the reminder was queued for. A booking that has moved since,
+    or is no longer booked or confirmed, is skipped, and so is a patient who opted out. The
+    assistant is never paused by a reminder, so the patient's button tap reaches it.
+    """
+
+    booking_id: UUID
+    template_key: ReminderKey
+    starts_at: AwareDatetime | None = None  # None only for rows queued before B3
+
+
+class ReminderResult(Model):
+    booking_id: UUID
+    outcome: ReminderOutcome
+    # A short code when skipped: booking_inactive, booking_moved, or opted_out.
+    skip_reason: str | None = None
 
 
 class ItemCreate(Model):

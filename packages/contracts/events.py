@@ -7,7 +7,7 @@ names, phone numbers, or clinical notes.
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import AwareDatetime, BaseModel, ConfigDict
 
 from packages.contracts.messages import OutboundMessage
 
@@ -49,6 +49,8 @@ class EventType:
     API_KEY_CREATED = "api_key.created"
     API_KEY_REVOKED = "api_key.revoked"
     TEMPLATE_STATUS_CHANGED = "template.status_changed"
+    # B3: a reminder went out as a template or session message, or became a desk call
+    REMINDER_SENT = "reminder.sent"
     CALENDAR_CONNECTED = "calendar.connected"
     CALENDAR_BUSY_SYNCED = "calendar.busy_synced"
     CALENDAR_BOOKING_SYNCED = "calendar.booking_synced"
@@ -96,3 +98,6 @@ class AgentTurnPayload(_Payload):
 class ReminderPayload(_Payload):
     booking_id: UUID
     template_key: ReminderKey
+    # The visit time it was queued for, so a reminder for a moved booking is skipped (B3).
+    # Optional: rows queued before B3 do not carry it.
+    starts_at: AwareDatetime | None = None
