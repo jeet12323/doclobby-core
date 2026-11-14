@@ -35,6 +35,7 @@ from packages.contracts.reads import (
     Slot,
     SlotList,
 )
+from packages.contracts.reads_chat import ChatMessage, Conversation
 from packages.core.availability import load_availability
 from packages.core.slots import find_slots
 from packages.db.schema import (
@@ -49,6 +50,9 @@ from packages.db.schema import (
     org,
     user_account,
     utterance,
+)
+from packages.db.schema import (
+    conversation as conversation_table,
 )
 
 # Visits that still hold their slot, and so belong on the board.
@@ -425,4 +429,84 @@ def host_count(conn: Connection, org_id: uuid.UUID) -> int:
         conn.execute(
             select(func.count()).select_from(host).where(host.c.org_id == org_id, host.c.active)
         ).scalar_one()
+    )
+
+
+# --- The desk's own chat (J6) ----------------------------------------------------------------
+
+WINDOW = timedelta(hours=24)
+
+
+def chat(
+    conn: Connection, org_id: uuid.UUID, conversation_id: uuid.UUID, *, limit: int = 50
+) -> Conversation:
+    """One conversation and its last messages, oldest first.
+
+    This is message text, so it is staff-only and never logged. `window_closes_at` is 24 hours
+    after the patient's last message: the screen greys the box out before a send is tried.
+    """
+    chat_row = conn.execute(
+        select(
+            conversation_table.c.id,
+            conversation_table.c.contact_id,
+            conversation_table.c.last_inbound_at,
+            conversation_table.c.handoff_user_id,
+            contact.c.phone_e164,
+            contact.c.whatsapp_opt_out_at,
+            user_account.c.display_name.label("paused_by_name"),
+        )
+        .select_from(
+            conversation_table.join(contact, contact.c.id == conversation_table.c.contact_id).join(
+                user_account,
+                user_account.c.id == conversation_table.c.handoff_user_id,
+                isouter=True,
+            )
+        )
+        .where(conversation_table.c.org_id == org_id, conversation_table.c.id == conversation_id)
+    ).first()
+    if chat_row is None:
+        raise LookupError("No such conversation")
+
+    client_name = conn.execute(
+        select(client.c.full_name)
+        .where(client.c.org_id == org_id, client.c.contact_id == chat_row.contact_id)
+        .order_by(client.c.created_at)
+        .limit(1)
+    ).scalar_one_or_none()
+    # The newest `limit` messages, then turned back the way a chat reads.
+    rows = conn.execute(
+        select(utterance)
+        .where(utterance.c.org_id == org_id, utterance.c.conversation_id == conversation_id)
+        .order_by(utterance.c.created_at.desc(), utterance.c.id.desc())
+        .limit(limit)
+    ).all()
+    return Conversation(
+        conversation_id=chat_row.id,
+        contact_id=chat_row.contact_id,
+        client_name=client_name,
+        phone_e164=chat_row.phone_e164,
+        window_closes_at=(chat_row.last_inbound_at + WINDOW if chat_row.last_inbound_at else None),
+        assistant_paused=chat_row.handoff_user_id is not None,
+        paused_by_name=chat_row.paused_by_name,
+        opted_out=chat_row.whatsapp_opt_out_at is not None,
+        messages=[_message(row, client_name) for row in reversed(rows)],
+    )
+
+
+def _message(row: Any, client_name: str | None) -> ChatMessage:
+    author = (
+        "patient" if row.direction == "in" else ("desk" if row.actor == "desk" else "assistant")
+    )
+    names = {"patient": client_name or "Patient", "assistant": "Assistant", "desk": "The desk"}
+    return ChatMessage(
+        message_id=row.id,
+        direction=row.direction,
+        author=author,
+        author_name=names[author],
+        text=row.text or "",
+        created_at=row.created_at,
+        delivery_status=row.delivery_status,
+        # A template is the clinic's own words, sent as approved: the screen marks it so staff
+        # know no model wrote it.
+        fixed_text=row.kind == "template",
     )
