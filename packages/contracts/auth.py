@@ -61,6 +61,9 @@ class InviteCreate(Model):
 class InviteResult(Model):
     invite_id: UUID
     expires_at: datetime
+    # The link's token, returned once so the route can send the email after the transaction
+    # commits (no network call inside one). Only its hash is stored.
+    token: str
 
 
 class InviteResend(Model):

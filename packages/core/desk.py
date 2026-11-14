@@ -66,6 +66,7 @@ def me(conn: Connection, org_id: uuid.UUID, user_id: uuid.UUID) -> Me:
             user_account.c.id,
             user_account.c.display_name,
             user_account.c.role,
+            user_account.c.email,
             org.c.name.label("org_name"),
             org.c.timezone,
             host.c.id.label("host_id"),
@@ -81,6 +82,7 @@ def me(conn: Connection, org_id: uuid.UUID, user_id: uuid.UUID) -> Me:
         org_id=org_id,
         org_name=row.org_name,
         timezone=row.timezone,
+        email=row.email,
         host_id=row.host_id,
         setup=_setup_state(conn, org_id, row.host_id),
     )
