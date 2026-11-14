@@ -100,7 +100,7 @@ def _setup_state(conn: Connection, org_id: uuid.UUID, host_id: uuid.UUID | None)
         select(calendar_connection.c.id).where(
             calendar_connection.c.org_id == org_id,
             calendar_connection.c.host_id == host_id,
-            calendar_connection.c.status == "active",
+            calendar_connection.c.status == "healthy",  # the statuses migration 0001 allows
         )
     ).first()
     hours = _sessions(conn, org_id, host_id, date.today(), ZoneInfo("UTC"), whole_week=True)

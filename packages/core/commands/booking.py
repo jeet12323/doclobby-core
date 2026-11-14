@@ -227,7 +227,12 @@ def booking_reschedule(ctx: CommandContext, inp: BookingReschedule) -> BookingRe
         EventType.BOOKING_RESCHEDULED,
         "booking",
         current.id,
-        before={"status": current.status, "starts_at": current.starts_at},
+        # host_id lets Google sync remove the event from the doctor it moved away from.
+        before={
+            "status": current.status,
+            "starts_at": current.starts_at,
+            "host_id": current.host_id,
+        },
         after={"status": status, "starts_at": hold.starts_at, "hold_id": hold.id},
     )
     effects.cancel_reminders(ctx, current.id)
