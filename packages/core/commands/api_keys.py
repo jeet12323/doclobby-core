@@ -5,6 +5,7 @@ contract marks it returns_secret. Events carry the key's ID only, never the key 
 """
 
 import uuid
+from collections.abc import Iterable
 
 from sqlalchemy import func, insert, select, update
 
@@ -23,6 +24,16 @@ def register(bus: CommandBus) -> None:
 
 def api_key_create(ctx: CommandContext, inp: ApiKeyCreate) -> ApiKeyCreateResult:
     """Issue the org's key. An active key is revoked in the same transaction (rotation)."""
+    key, key_id, replaced = issue_key(ctx, inp.scopes)
+    return ApiKeyCreateResult(key_id=key_id, key=key, replaced_key_id=replaced)
+
+
+def issue_key(
+    ctx: CommandContext, scopes: Iterable[str]
+) -> tuple[str, uuid.UUID, uuid.UUID | None]:
+    """A new active key (MCP link) for the org, revoking the one it replaces: one active key
+    per org (migration 0003). Returns (key, key_id, replaced_key_id); only the hash is stored.
+    Shared with `partner_setup.go_live`, which gives a clinic's agent its link."""
     replaced = active_key_id(ctx.conn, ctx.org_id)
     if replaced is not None:
         _revoke(ctx, replaced)
@@ -34,7 +45,7 @@ def api_key_create(ctx: CommandContext, inp: ApiKeyCreate) -> ApiKeyCreateResult
             org_id=ctx.org_id,
             public_id=f"key_{key_id.hex[:12]}",
             token_hash=hash_key(key),
-            scopes=sorted(set(inp.scopes)),
+            scopes=sorted(set(scopes)),
             status="active",
             created_by=ctx.actor.id,
             rotated_at=func.now() if replaced else None,
@@ -44,9 +55,9 @@ def api_key_create(ctx: CommandContext, inp: ApiKeyCreate) -> ApiKeyCreateResult
         EventType.API_KEY_CREATED,
         "api_key",
         key_id,
-        after={"scopes": sorted(set(inp.scopes)), "replaced_key_id": replaced},
+        after={"scopes": sorted(set(scopes)), "replaced_key_id": replaced},
     )
-    return ApiKeyCreateResult(key_id=key_id, key=key, replaced_key_id=replaced)
+    return key, key_id, replaced
 
 
 def api_key_revoke(ctx: CommandContext, inp: ApiKeyRevoke) -> ApiKeyResult:

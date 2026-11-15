@@ -35,7 +35,30 @@ def register(bus: CommandBus) -> None:
 def whatsapp_connect_complete(
     ctx: CommandContext, inp: WhatsAppConnectComplete
 ) -> AgentInstanceResult:
-    number = inp.whatsapp_phone_number_id
+    agent_id = connect_number(
+        ctx,
+        number=inp.whatsapp_phone_number_id,
+        mcp_connection_id=inp.mcp_connection_id,
+        encrypted_mcp_link=inp.encrypted_mcp_link,
+        locale=inp.locale,
+        status=inp.status,
+    )
+    return AgentInstanceResult(agent_instance_id=agent_id)
+
+
+def connect_number(
+    ctx: CommandContext,
+    *,
+    number: str,
+    mcp_connection_id: uuid.UUID,
+    encrypted_mcp_link: str,
+    locale: str,
+    status: str,
+) -> uuid.UUID:
+    """A new WhatsApp agent for the clinic, answering `number` first (decision 0005).
+
+    A number another clinic owns is refused. Shared with `partner_setup.go_live`.
+    """
     owner = ctx.conn.execute(
         select(whatsapp_number.c.org_id)
         .where(whatsapp_number.c.phone_number_id == number)
@@ -46,7 +69,7 @@ def whatsapp_connect_complete(
         raise CommandError(ErrorCode.INVALID_STATE, "This number belongs to another clinic")
     link = ctx.conn.execute(
         select(mcp_connection.c.id).where(
-            mcp_connection.c.org_id == ctx.org_id, mcp_connection.c.id == inp.mcp_connection_id
+            mcp_connection.c.org_id == ctx.org_id, mcp_connection.c.id == mcp_connection_id
         )
     ).first()
     if link is None:
@@ -57,11 +80,11 @@ def whatsapp_connect_complete(
         insert(agent_instance).values(
             id=agent_id,
             org_id=ctx.org_id,
-            mcp_connection_id=inp.mcp_connection_id,
-            encrypted_mcp_link=inp.encrypted_mcp_link,
+            mcp_connection_id=mcp_connection_id,
+            encrypted_mcp_link=encrypted_mcp_link,
             channel="whatsapp",
-            locale=inp.locale,
-            status=inp.status,
+            locale=locale,
+            status=status,
         )
     )
     if owner is None:
@@ -80,9 +103,9 @@ def whatsapp_connect_complete(
         EventType.WHATSAPP_CONNECTED,
         "agent_instance",
         agent_id,
-        after={"phone_number_id": number, "status": inp.status, "replaced": owner is not None},
+        after={"phone_number_id": number, "status": status, "replaced": owner is not None},
     )
-    return AgentInstanceResult(agent_instance_id=agent_id)
+    return agent_id
 
 
 def template_set_status(ctx: CommandContext, inp: TemplateSetStatus) -> TemplateResult:

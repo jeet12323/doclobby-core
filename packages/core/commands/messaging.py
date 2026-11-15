@@ -27,6 +27,7 @@ from packages.contracts.commands import (
 )
 from packages.contracts.errors import ErrorCode
 from packages.contracts.events import AgentTurnPayload, Destination, EventType, WhatsAppSendPayload
+from packages.core import replies
 from packages.core.bus import CommandBus, CommandContext, CommandError
 from packages.db.schema import (
     agent_instance,
@@ -95,6 +96,10 @@ def message_receive(ctx: CommandContext, inp: MessageReceive) -> MessageReceiveR
         .returning(conversation)
     ).one()
 
+    reply_id = inp.reply_id
+    if reply_id is None and inp.kind in ("button", "list") and inp.text:
+        # A partner that cannot carry our IDs (WATI) sends the tap's text: find its option.
+        reply_id = replies.option_id(ctx.conn, ctx.org_id, chat.id, inp.text)
     stored = ctx.conn.execute(
         insert(utterance)
         .values(
@@ -105,7 +110,7 @@ def message_receive(ctx: CommandContext, inp: MessageReceive) -> MessageReceiveR
             actor="patient",
             kind=inp.kind,
             text=inp.text,
-            reply_id=inp.reply_id,
+            reply_id=reply_id,
             provider_message_id=inp.provider_message_id,
         )
         .on_conflict_do_nothing(
