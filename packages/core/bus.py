@@ -49,6 +49,19 @@ class Actor:
     # refuse an agent's access to any client or booking outside this contact.
     contact_id: uuid.UUID | None = None
 
+    @property
+    def for_one_patient(self) -> bool:
+        """Limited to `contact_id`'s rows: an agent always, and any actor that carries one,
+        such as the assistant's guards acting as `system` (decision 0013)."""
+        return self.type == "agent" or self.contact_id is not None
+
+    def require_patient_if_system(self) -> None:
+        """`system` may act on a patient's visit or number only for one patient: a guard
+        carrying the conversation's verified contact. A job with no patient behind it may not
+        cancel visits or opt numbers out (decision 0013)."""
+        if self.type == "system" and self.contact_id is None:
+            raise CommandError(ErrorCode.FORBIDDEN, "The system acts here only for one patient")
+
 
 class CommandError(Exception):
     """A refusal every caller can map to an HTTP status through errors.HTTP_STATUS."""

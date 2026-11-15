@@ -31,6 +31,7 @@ def register(bus: CommandBus) -> None:
 
 
 def contact_opt_out(ctx: CommandContext, inp: ContactOptOut) -> ContactResult:
+    ctx.actor.require_patient_if_system()
     _own_contact(ctx, inp.contact_id)
     changed = ctx.conn.execute(
         update(contact)
@@ -68,6 +69,7 @@ def contact_opt_out(ctx: CommandContext, inp: ContactOptOut) -> ContactResult:
 
 
 def contact_opt_in(ctx: CommandContext, inp: ContactOptIn) -> ContactResult:
+    ctx.actor.require_patient_if_system()
     _own_contact(ctx, inp.contact_id)
     changed = ctx.conn.execute(
         update(contact)
@@ -124,7 +126,7 @@ def item_resolve(ctx: CommandContext, inp: ItemResolve) -> ItemResult:
 
 
 def _own_contact(ctx: CommandContext, contact_id: uuid.UUID) -> None:
-    if ctx.actor.type == "agent" and ctx.actor.contact_id != contact_id:
+    if ctx.actor.for_one_patient and ctx.actor.contact_id != contact_id:
         raise CommandError(ErrorCode.NOT_FOUND, "No such contact")
     _in_org(ctx, contact, contact_id)
 

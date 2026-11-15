@@ -190,6 +190,7 @@ def booking_create(ctx: CommandContext, inp: BookingCreate) -> BookingResult:
 
 
 def booking_confirm(ctx: CommandContext, inp: BookingConfirm) -> BookingResult:
+    ctx.actor.require_patient_if_system()
     current = _own_booking(ctx, inp.booking_id, expected_version=inp.expected_version)
     if current.status == "confirmed":
         return _result(current)  # a second tap on Confirm changes nothing
@@ -207,6 +208,7 @@ def booking_confirm(ctx: CommandContext, inp: BookingConfirm) -> BookingResult:
 
 
 def booking_cancel(ctx: CommandContext, inp: BookingCancel) -> BookingResult:
+    ctx.actor.require_patient_if_system()
     current = _own_booking(ctx, inp.booking_id, expected_version=inp.expected_version)
     if current.status not in (*_LIVE, "requested"):
         raise CommandError(ErrorCode.INVALID_STATE, f"Cannot cancel a {current.status} booking")
@@ -466,7 +468,7 @@ def _check_service(ctx: CommandContext, type_id: uuid.UUID, service_id: uuid.UUI
 def _own_client(ctx: CommandContext, client_id: uuid.UUID) -> None:
     """The client must be in this org and, for an agent, on the contact it acts for."""
     query = select(client.c.id).where(client.c.org_id == ctx.org_id, client.c.id == client_id)
-    if ctx.actor.type == "agent":
+    if ctx.actor.for_one_patient:
         query = query.where(client.c.contact_id == _agent_contact(ctx))
     if ctx.conn.execute(query).first() is None:
         raise CommandError(ErrorCode.NOT_FOUND, "No such patient")
@@ -475,13 +477,14 @@ def _own_client(ctx: CommandContext, client_id: uuid.UUID) -> None:
 def _own_booking(
     ctx: CommandContext, booking_id: uuid.UUID, *, expected_version: int | None = None
 ) -> Row[Any]:
-    """Lock a booking in this org; an agent sees only its contact's bookings."""
+    """Lock a booking in this org; an agent, or a guard acting for a patient, sees only that
+    contact's bookings."""
     query = (
         select(booking)
         .where(booking.c.org_id == ctx.org_id, booking.c.id == booking_id)
         .with_for_update()
     )
-    if ctx.actor.type == "agent":
+    if ctx.actor.for_one_patient:
         mine = select(client.c.id).where(client.c.contact_id == _agent_contact(ctx))
         query = query.where(booking.c.client_id.in_(mine))
     row = ctx.conn.execute(query).first()

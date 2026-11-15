@@ -243,7 +243,7 @@ def _conversation(ctx: CommandContext, conversation_id: uuid.UUID) -> Row[Any]:
         .where(conversation.c.org_id == ctx.org_id, conversation.c.id == conversation_id)
         .with_for_update()
     )
-    if ctx.actor.type == "agent":
+    if ctx.actor.for_one_patient:
         query = query.where(conversation.c.contact_id == ctx.actor.contact_id)
     row = ctx.conn.execute(query).first()
     if row is None:

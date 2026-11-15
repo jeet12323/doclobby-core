@@ -153,9 +153,13 @@ COMMANDS: dict[str, CommandContract] = {
     "slot.release": _c(SlotRelease, BookingResult, STAFF | {"agent", "system"}, "Release a hold"),
     "slot.expire_holds": _c(SlotExpireHolds, CountResult, {"system"}, "Expire stale holds"),
     "booking.create": _c(BookingCreate, BookingResult, STAFF | {"agent"}, "Book a held slot"),
-    "booking.confirm": _c(BookingConfirm, BookingResult, STAFF | {"agent"}, "Patient confirms"),
+    # `system`: the assistant's guards, acting for the conversation's verified contact
+    # (decision 0013), e.g. a reminder's Confirm tap.
+    "booking.confirm": _c(
+        BookingConfirm, BookingResult, STAFF | {"agent", "system"}, "Patient confirms"
+    ),
     "booking.cancel": _c(
-        BookingCancel, BookingResult, STAFF | {"host", "agent"}, "Cancel a booking"
+        BookingCancel, BookingResult, STAFF | {"host", "agent", "system"}, "Cancel a booking"
     ),
     "booking.approve": _c(BookingApprove, BookingResult, WITH_HOST, "Say yes to a request"),
     "booking.decline": _c(BookingDecline, BookingResult, WITH_HOST, "Say no to a request"),
@@ -172,8 +176,13 @@ COMMANDS: dict[str, CommandContract] = {
         ClientRegister, ClientRegisterResult, STAFF | {"agent"}, "Register a patient with consent"
     ),
     "contact.upsert": _c(ContactUpsert, ContactResult, STAFF, "Find or add a caller by phone"),
-    "contact.opt_out": _c(ContactOptOut, ContactResult, STAFF | {"agent"}, "Stop automation"),
-    "contact.opt_in": _c(ContactOptIn, ContactResult, STAFF | {"agent"}, "Resume automation"),
+    # `system`: the STOP and START guards (decision 0013).
+    "contact.opt_out": _c(
+        ContactOptOut, ContactResult, STAFF | {"agent", "system"}, "Stop automation"
+    ),
+    "contact.opt_in": _c(
+        ContactOptIn, ContactResult, STAFF | {"agent", "system"}, "Resume automation"
+    ),
     # Messaging
     "message.receive": _c(MessageReceive, MessageReceiveResult, {"system"}, "Record inbound"),
     "conversation.advance": _c(
