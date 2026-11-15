@@ -310,6 +310,41 @@ whatsapp_number = Table(
     _org(),
     _uuid("entry_agent_instance_id", ForeignKey("agent_instance.id"), nullable=False),
     _ts("created_at", nullable=False),
+    Column("webhook_secret_hash", Text, unique=True),  # 0012: a WATI clinic's webhook URL
+)
+
+# 0012: a WATI number's endpoint and token (encrypted), for sending from it.
+whatsapp_account = Table(
+    "whatsapp_account",
+    metadata,
+    Column(
+        "phone_number_id",
+        Text,
+        ForeignKey("whatsapp_number.phone_number_id"),
+        primary_key=True,
+    ),
+    _org(),
+    Column("provider", Text, nullable=False),
+    Column("api_base_url", Text, nullable=False),
+    Column("encrypted_api_token", Text, nullable=False),
+    _ts("created_at", nullable=False),
+    _ts("updated_at", nullable=False),
+)
+
+# 0012: a clinic's WhatsApp setup in WATI, step by step (decision 0012).
+partner_setup = Table(
+    "partner_setup",
+    metadata,
+    _uuid("org_id", ForeignKey("org.id"), primary_key=True),
+    Column("partner", Text, nullable=False),
+    Column("steps", JSONB, nullable=False),
+    Column("number_display", Text),
+    Column("waba_id", Text),
+    Column("chatbot_off", Boolean, nullable=False),
+    _ts("live_at"),
+    Column("version", Integer, nullable=False),
+    _ts("created_at", nullable=False),
+    _ts("updated_at", nullable=False),
 )
 
 conversation = Table(

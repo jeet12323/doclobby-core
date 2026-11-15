@@ -72,6 +72,12 @@ from packages.contracts.commands import (
     TemplateSetStatus,
     WhatsAppConnectComplete,
 )
+from packages.contracts.partner import (
+    PartnerGoLive,
+    PartnerGoLiveResult,
+    PartnerSetupRecord,
+    PartnerSetupResult,
+)
 from packages.contracts.setup import (
     AppointmentTypeResult,
     AppointmentTypeUpsert,
@@ -205,6 +211,20 @@ COMMANDS: dict[str, CommandContract] = {
         {"admin"},
         "MedCareCrew invites one more person into a clinic, or sends an invite again",
         returns_secret=True,
+    ),
+    # A clinic's WhatsApp through WATI (decision 0012). Both run in the clinic they name.
+    "partner_setup.record": _c(
+        PartnerSetupRecord,
+        PartnerSetupResult,
+        {"admin"},
+        "MedCareCrew records a WhatsApp setup step done in WATI",
+    ),
+    "partner_setup.go_live": _c(
+        PartnerGoLive,
+        PartnerGoLiveResult,
+        {"admin"},
+        "MedCareCrew makes a clinic's WhatsApp agent answer its number",
+        returns_secret=True,  # the webhook path is the webhook's credential
     ),
     # Scripts and the demo seed only. An admin uses clinic.onboard, which invites by email
     # instead of handing back the owner's API token.

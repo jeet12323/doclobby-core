@@ -58,6 +58,9 @@ class EventType:
     BOOKING_REQUEST_LAPSED = "booking.request_lapsed"
     SETUP_COMPLETED = "setup.completed"
     WHATSAPP_CONNECTED = "whatsapp.connected"
+    # Decision 0012: a WhatsApp setup step recorded, and a clinic gone live through WATI
+    PARTNER_STEP_RECORDED = "partner_setup.step_recorded"
+    PARTNER_WENT_LIVE = "partner_setup.went_live"
     API_KEY_CREATED = "api_key.created"
     API_KEY_REVOKED = "api_key.revoked"
     TEMPLATE_STATUS_CHANGED = "template.status_changed"
