@@ -99,3 +99,6 @@ class PartnerSetup(Model):
     phone_number_id: str | None  # the number the clinic's agent answers, once live
     chatbot_off: bool
     live: bool
+    # The clinic has written its assistant's copy; going live needs it.
+    assistant_ready: bool = False
+    assistant_missing: list[str] = []

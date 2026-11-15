@@ -52,6 +52,7 @@ from packages.contracts.setup import (
     UserCreate,
     UserCreateResult,
 )
+from packages.core import clinic_copy
 from packages.core.api_keys import hash_key, new_key
 from packages.core.bus import CommandBus, CommandContext, CommandError
 from packages.core.commands import booking_effects
@@ -184,7 +185,11 @@ def org_create(ctx: CommandContext, inp: OrgCreate) -> OrgCreateResult:
 
 
 def org_update_profile(ctx: CommandContext, inp: OrgUpdateProfile) -> OrgResult:
-    """Edit the clinic. `settings` is merged key by key, so one screen cannot wipe another's."""
+    """Edit the clinic. `settings` is merged key by key, so one screen cannot wipe another's.
+
+    The assistant's copy in `settings` must be finished: a `<<fill in` marker is refused, and
+    a changed consent notice gets a new `consent_version` unless the caller gives one.
+    """
     row = ctx.conn.execute(
         select(org.c.name, org.c.timezone, org.c.locale, org.c.settings)
         .where(org.c.id == ctx.org_id)
@@ -203,7 +208,23 @@ def org_update_profile(ctx: CommandContext, inp: OrgUpdateProfile) -> OrgResult:
         if value is not None
     }
     if inp.settings:
-        changes["settings"] = {**(row.settings or {}), **inp.settings}
+        markers = clinic_copy.unfinished(inp.settings)
+        if markers:
+            raise CommandError(
+                ErrorCode.VALIDATION_ERROR,
+                "Still to fill in: " + ", ".join(markers) + ". Replace each <<fill in ...>>.",
+            )
+        merged = {**(row.settings or {}), **inp.settings}
+        notice = inp.settings.get("consent_notice")
+        before = row.settings or {}
+        if (
+            isinstance(notice, str)
+            and notice.strip() != str(before.get("consent_notice") or "").strip()
+            and inp.settings.get("consent_version") in (None, before.get("consent_version"))
+        ):
+            # New consent words get a new version, so patients agree to what they read.
+            merged["consent_version"] = clinic_copy.consent_version_for(notice, datetime.now(UTC))
+        changes["settings"] = merged
     if changes:
         ctx.conn.execute(update(org).where(org.c.id == ctx.org_id).values(**changes))
     ctx.emit(

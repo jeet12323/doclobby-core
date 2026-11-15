@@ -4,7 +4,8 @@ Both are MedCareCrew's (`admin`) and run in the clinic they name (`org_from_inpu
 in MedCareCrew's own org.
 
 `partner_setup.go_live`, in one transaction under the setup row's lock:
-1. The number and WhatsApp account steps must be done.
+1. The number and WhatsApp account steps must be done, and the clinic's assistant copy
+   written (`clinic_copy.missing`).
 2. The clinic's MCP link is rotated (one active link per clinic), and the agent's copy of it
    stored encrypted.
 3. A new WhatsApp agent answers the number first (decision 0005); a number another clinic
@@ -35,6 +36,7 @@ from packages.contracts.partner import (
     PartnerSetupRecord,
     PartnerSetupResult,
 )
+from packages.core import clinic_copy
 from packages.core.api_keys import hash_key
 from packages.core.bus import CommandBus, CommandContext, CommandError
 from packages.core.commands.api_keys import issue_key
@@ -95,6 +97,14 @@ def partner_setup_go_live(
     if missing:
         raise CommandError(
             ErrorCode.INVALID_STATE, f"Finish these steps first: {', '.join(missing)}"
+        )
+    settings = ctx.conn.execute(select(org.c.settings).where(org.c.id == ctx.org_id)).scalar_one()
+    unwritten = clinic_copy.missing(settings)
+    if unwritten:
+        # Without these the assistant has no consent to show, and no patient can register.
+        raise CommandError(
+            ErrorCode.INVALID_STATE,
+            "The clinic has not written its assistant's copy yet: " + ", ".join(unwritten),
         )
     number = _NOT_DIGITS.sub("", inp.channel_phone_e164)  # how WATI names the number
 

@@ -18,6 +18,7 @@ from packages.contracts.reads_team import (
     TeamMember,
     WhatsAppSummary,
 )
+from packages.core import clinic_copy
 from packages.db.schema import (
     availability_rule,
     calendar_connection,
@@ -115,9 +116,8 @@ def setup_checklist(conn: Connection, org_id: uuid.UUID, now: datetime) -> Setup
         select(func.count()).select_from(whatsapp_number).where(whatsapp_number.c.org_id == org_id)
     ).scalar_one()
     return SetupChecklist(
-        clinic_details_done=bool(
-            clinic.name and (settings.get("city") or settings.get("directions"))
-        ),
+        # The assistant's copy from the clinic: consent, emergency, directions, playbook.
+        clinic_details_done=bool(clinic.name) and not clinic_copy.missing(settings),
         team_signed_in=sum(1 for m in members if m.user_id is not None),
         team_total=len(members),
         doctors_ready=ready,

@@ -12,6 +12,7 @@ from typing import Literal
 from sqlalchemy import Connection, select
 
 from packages.contracts.partner import PartnerSetup, PartnerSteps, PartnerTemplate
+from packages.core import clinic_copy
 from packages.db.schema import message_template, org, partner_setup, whatsapp_account
 
 TemplateState = Literal["approved", "in_review", "rejected"]
@@ -64,6 +65,8 @@ def setups(conn: Connection, *, exclude_org_id: uuid.UUID) -> list[PartnerSetup]
                 phone_number_id=numbers.get(o.id) if live else None,
                 chatbot_off=bool(row and row.chatbot_off),
                 live=live,
+                assistant_ready=not clinic_copy.missing(o.settings),
+                assistant_missing=clinic_copy.missing(o.settings),
             )
         )
     return found
