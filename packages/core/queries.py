@@ -17,7 +17,15 @@ from decimal import Decimal
 
 from sqlalchemy import Connection, Engine, func, select, text
 
-from packages.db.schema import appointment_service, appointment_type, booking, client, host, org
+from packages.db.schema import (
+    appointment_service,
+    appointment_type,
+    booking,
+    client,
+    host,
+    host_appointment_type,
+    org,
+)
 
 LIVE = ("booked", "confirmed")
 
@@ -43,6 +51,15 @@ class ServiceView:
     fee_amount: Decimal | None
     service_id: uuid.UUID | None = None
     type_name: str | None = None  # set for a service: the visit type it is under
+
+
+@dataclass(frozen=True)
+class HostView:
+    """One active host, and the active appointment types it offers."""
+
+    host_id: uuid.UUID
+    name: str
+    appointment_type_ids: tuple[uuid.UUID, ...]
 
 
 @dataclass(frozen=True)
@@ -131,6 +148,39 @@ def services(conn: Connection, org_id: uuid.UUID) -> list[ServiceView]:
             for s in listed
         )
     return found
+
+
+def hosts(conn: Connection, org_id: uuid.UUID) -> list[HostView]:
+    """Active hosts by name, each with the active types it offers. A host with no "I offer"
+    rows offers every active type (0006), as the desk's own reads treat it."""
+    active_types = [
+        row.id
+        for row in conn.execute(
+            select(appointment_type.c.id)
+            .where(appointment_type.c.org_id == org_id, appointment_type.c.active)
+            .order_by(appointment_type.c.sort_order, appointment_type.c.name)
+        )
+    ]
+    chosen: dict[uuid.UUID, set[uuid.UUID]] = {}
+    for link in conn.execute(
+        select(host_appointment_type.c.host_id, host_appointment_type.c.appointment_type_id).where(
+            host_appointment_type.c.org_id == org_id
+        )
+    ):
+        chosen.setdefault(link.host_id, set()).add(link.appointment_type_id)
+    rows = conn.execute(
+        select(host.c.id, host.c.display_name)
+        .where(host.c.org_id == org_id, host.c.active)
+        .order_by(host.c.display_name)
+    )
+    return [
+        HostView(
+            r.id,
+            r.display_name,
+            tuple(t for t in active_types if r.id not in chosen or t in chosen[r.id]),
+        )
+        for r in rows
+    ]
 
 
 def contact_clients(conn: Connection, org_id: uuid.UUID, contact_id: uuid.UUID) -> list[ClientView]:
