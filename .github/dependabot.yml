@@ -1,0 +1,22 @@
+# Dependency updates. Grouping is configured here rather than in the repository settings,
+# which is what GitHub's own setting recommends once you want more than the default.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      # One pull request per ecosystem rather than one per package, so a quiet week does
+      # not arrive as fifteen branches.
+      all-dependencies:
+        patterns: ["*"]
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

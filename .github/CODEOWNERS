@@ -1,0 +1,6 @@
+# Every change needs a review. Contracts and the database are the two places where a
+# mistake is expensive and hard to undo, so they are called out separately.
+*                       @jeet12323
+/packages/contracts/    @jeet12323
+/packages/db/           @jeet12323
+/.github/               @jeet12323
