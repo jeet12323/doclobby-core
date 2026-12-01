@@ -3,9 +3,8 @@
 Scheduling for clinics: a command bus, slot search, and double-booking prevented by the
 database rather than by application code.
 
-> **Private, and not yet licensed for use.** This repository is being prepared for an
-> open-source release under Apache-2.0. Until the `LICENSE` file says so, no rights are
-> granted. Nothing here should be copied or redistributed yet.
+**Apache-2.0.** Use it, change it, ship it, including commercially. See [LICENSE](LICENSE)
+and [NOTICE](NOTICE).
 
 ## Where this came from
 
@@ -18,8 +17,8 @@ commit history** so the lineage is checkable rather than asserted:
 git log --reverse --format='%ad %an %s' --date=short | head -3
 ```
 
-Every commit, date and author is the original. The plan is to finish separating it from
-the product, then open it.
+Every commit, date and author is the original. Separating it fully from the product is the
+work in progress.
 
 ## What it is for
 

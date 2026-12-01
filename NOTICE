@@ -1,0 +1,19 @@
+Doclobby Core
+Copyright 2026 MedCareCrew
+
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+This code was developed privately as the scheduling core of Doclobby, a
+WhatsApp-native appointment and front-desk system, from 8 November 2026. It was
+extracted into this repository with its original commit history, so the dates
+and authorship in `git log` are the real ones.
+
+Authorship note: commits in this history appear under three git identities for
+two people -- "jeet12323" (Jeet, MedCareCrew) and "codeByte97" and "Japendra
+Oza" / "japendra oza" (Japendra Oza, MedCareCrew). All of it is MedCareCrew's
+work. The duplicate identities are a local git configuration, not separate
+contributors.
+
+"Doclobby" and "MedCareCrew" are names of the project and the company. The
+Apache License grants no trademark rights: a fork may use this code, but not
+these names, to describe itself.
